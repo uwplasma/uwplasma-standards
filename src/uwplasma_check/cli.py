@@ -57,24 +57,59 @@ def blobs(repo, entries, names):
 
 DATA = {".json", ".csv", ".tsv", ".nc", ".netcdf", ".npz", ".npy", ".h5", ".hdf5"}
 MEDIA = {".png", ".webp"}
-TEXT = SOURCE_SUFFIXES | {".md", ".markdown", ".rst"}
-REFERENCE = re.compile(rb"(?<![\w.()+-])[\w.()+-]+\.(?:json|csv|tsv|nc|netcdf|npz|npy|h5|hdf5|png|webp)\b", re.I)
+PROVENANCE_TEXT = {".md", ".markdown", ".rst", ".txt", ".tex", ".html", ".htm", ".adoc", ".org"}
+TEXT = SOURCE_SUFFIXES | PROVENANCE_TEXT | {
+    ".in", ".input", ".nml", ".f95", ".m", ".r", ".js", ".jsx", ".ts", ".tsx", ".xml",
+}
+JSON_CONFIG_NAMES = {
+    "package.json", "package-lock.json", "composer.json", "deno.json", "tsconfig.json",
+    "jsconfig.json", "pyrightconfig.json", "CMakePresets.json", "codemeta.json", "renovate.json",
+    "release-please-config.json", ".release-please-manifest.json", ".devcontainer.json",
+    ".babelrc.json", ".eslintrc.json", ".markdownlint.json", ".prettierrc.json", ".stylelintrc.json",
+}
+JSON_CONFIG_PATHS = {
+    (".vscode", "settings.json"), (".vscode", "extensions.json"), (".vscode", "launch.json"),
+    (".vscode", "tasks.json"), (".devcontainer", "devcontainer.json"),
+}
+REFERENCE_CHAR = rb"[\w.\x80-\xff+-]"
+REFERENCE_START = re.compile(REFERENCE_CHAR)
+REFERENCE = re.compile(
+    rb"(?<!" + REFERENCE_CHAR + rb")" + REFERENCE_CHAR + rb"*\.(?:"
+    + b"|".join(os.fsencode(suffix[1:]) for suffix in sorted(DATA | MEDIA))
+    + rb")(?![\w\x80-\xff+-]|\.[\w\x80-\xff])",
+    re.I,
+)
 PROVENANCE = re.compile(rb"source|provenance|generat|reproduc|benchmark", re.I)
 
 
-def referenced_assets(name, data, assets, by_basename):
-    for match in set(REFERENCE.findall(data)):
-        paths = by_basename.get(os.fsdecode(match), ())
-        for path in paths:
-            if path == name or path not in assets:
+def reference_index(by_basename):
+    # Index by the final filename token, then check the complete literal basename.
+    # This avoids searching each source file separately for every tracked asset.
+    index = {}
+    for basename, paths in by_basename.items():
+        match = next((item for item in REFERENCE.finditer(basename) if item.end() == len(basename)), None)
+        if match:
+            index.setdefault(match[0], []).append((basename, paths))
+    for entries in index.values():
+        entries.sort(key=lambda item: -len(item[0]))
+    return index
+
+
+def referenced_assets(name, data, assets, references):
+    is_document = PurePosixPath(name).suffix.lower() in PROVENANCE_TEXT
+    for match in REFERENCE.finditer(data):
+        for basename, paths in references.get(match[0], ()):
+            end = match.end()
+            start = end - len(basename)
+            if start < 0 or not data.startswith(basename, start, end):
                 continue
-            if len(paths) != 1 and os.fsencode(path) not in data:
+            if start and REFERENCE_START.match(data, start - 1):
                 continue
-            if assets[path] in DATA or (
-                PurePosixPath(name).suffix.lower() in {".md", ".markdown", ".rst", ".txt"}
-                and PROVENANCE.search(data)
-            ):
-                yield path
+            for path in paths:
+                if path != name and path in assets and (len(paths) == 1 or os.fsencode(path) in data):
+                    if assets[path] in DATA or (is_document and PROVENANCE.search(data)):
+                        yield path
+            break
 
 
 def scan(args):
@@ -106,9 +141,9 @@ def scan(args):
                 yield commit, 1, "AI-IDENTITY", "Review automated attribution in commit metadata"
         for code, line, msg in check_prose(body, kind="commit"):
             yield commit, line, code, msg
-    for path, rules in ((args.pr_body, lambda p: check_prose(p.read_text(), kind="pr")),
+    for path, rules in ((args.pr_body, lambda p: check_prose(p.read_text(encoding="utf-8"), kind="pr")),
                         (args.coverage, coverage_result),
-                        (args.review, lambda p: review_result(p, head, files))):
+                        (args.review, lambda p: review_result(p, head, files, changed if args.base else files))):
         if path:
             for code, line, msg in rules(path):
                 yield path.name, line, code, msg
@@ -117,16 +152,18 @@ def scan(args):
     for name in files:
         path = PurePosixPath(name)
         suffix = path.suffix.lower()
-        if suffix in DATA | MEDIA and path.name not in {"package-lock.json", "tsconfig.json"}:
+        is_config = path.name in JSON_CONFIG_NAMES or path.parts[-2:] in JSON_CONFIG_PATHS
+        if suffix in DATA | MEDIA and not is_config:
             assets[name] = suffix
-            by_basename.setdefault(path.name, []).append(name)
+            by_basename.setdefault(os.fsencode(path.name), []).append(name)
+    references = reference_index(by_basename)
     candidates = {name: assets[name] for name in assets.keys() & selected}
     changed_text = {name for name in changed if PurePosixPath(name).suffix.lower() in TEXT}
     # Recheck unchanged assets whose references may be removed by this diff.
     if start and assets and changed_text:
         before = snapshot(repo, start)
         for name, data in blobs(repo, before, sorted(changed_text & before.keys())):
-            for asset in referenced_assets(name, data, assets, by_basename):
+            for asset in referenced_assets(name, data, assets, references):
                 candidates[asset] = assets[asset]
     to_read = []
     for name in sorted(selected):
@@ -140,20 +177,20 @@ def scan(args):
             for code, line, msg in check_file(name, b""):
                 yield name, line, code, msg
     decks = {n for n in files if n.endswith(".toml")}
-    deck_names = {PurePosixPath(n).name for n in decks}
     # Context outside the diff can supply a reference to a changed fixture.
     context = {n for n in files if PurePosixPath(n).suffix.lower() in TEXT} if candidates else set()
     for name, data in blobs(repo, entries, sorted(context.union(to_read))):
         path = PurePosixPath(name)
         if (name in selected and path.suffix == ".py" and "examples" in path.parts[:-1]
-                and not path.name.startswith("_") and path.with_suffix(".toml").name not in deck_names
-                and not any(os.fsencode(deck) in data for deck in deck_names)):
+                and not path.name.startswith("_") and str(path.with_suffix(".toml")) not in decks
+                and not any(os.fsdecode(token) in decks or str(path.parent / os.fsdecode(token)) in decks
+                            for token in re.findall(rb"[\w./-]+\.toml\b", data))):
             yield name, 1, "PAIR", "Provide a matching TOML deck or name the deck in the example"
         if name in selected:
             for code, line, msg in check_file(name, data):
                 yield name, line, code, msg
         if candidates:
-            for asset in referenced_assets(name, data, candidates, by_basename):
+            for asset in referenced_assets(name, data, candidates, references):
                 del candidates[asset]
     for name, suffix in candidates.items():
         yield name, 1, "MEDIA" if suffix in MEDIA else "DATA", (
@@ -177,13 +214,14 @@ def main(argv=None):
     try:
         findings = sorted(scan(args))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ParseError, subprocess.CalledProcessError) as exc:
-        print(f"Could not complete scan: {exc}", file=sys.stderr)
+        detail = "Git command failed; check the repository and revisions" if isinstance(exc, subprocess.CalledProcessError) else ascii(str(exc))
+        print(f"Could not complete scan: {detail}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps([dict(path=p, line=n, code=c, message=m) for p, n, c, m in findings]))
     else:
         for p, n, c, m in findings:
-            print(f"{p}:{n}: {c} {m}")
+            print(f"./{ascii(p)[1:-1]}:{n}: {c} {ascii(m)[1:-1]}")
         print(f"{len(findings)} finding(s)")
     return int(bool(findings))
 

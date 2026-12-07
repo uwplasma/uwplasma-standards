@@ -29,10 +29,13 @@ _EMOJI = re.compile(
     r"|[\u2600-\u27BF]\uFE0F|[\u2705\u274C\u26A0]|[0-9#*]\uFE0F?\u20E3"
 )
 _AI_TRAILER = re.compile(
-    r"(?<![\w-])(?:Claude(?:\s+Code)?|ChatGPT|Codex(?:\s+CLI)?|"
-    r"GitHub\s+Copilot|OpenAI|Gemini(?:\s+CLI)?|(?:anthropic|openai)\.com)(?!\w)",
+    r"\s*\[?(?:Claude(?:\s+(?:Code|(?:Sonnet|Opus|Haiku)(?:[-\s][\d.]+)?))?|ChatGPT|"
+    r"(?:OpenAI[ -]+)?Codex(?:\s+CLI)?|(?:GitHub[ -]+)?Copilot|OpenAI|Gemini(?:\s+CLI)?|"
+    r"Cursor(?:\s+Agent)?|Windsurf|Aider|Cline|(?:Google\s+)?Antigravity|Devin\s+AI)"
+    r"(?=\s*(?:[<\[\](:.,]|$))",
     re.IGNORECASE,
 )
+_AI_TRAILER_EMAIL = re.compile(r"\b(?:noreply|bot|codex|claude)@(?:anthropic|openai)\.com\b", re.IGNORECASE)
 _TRAILER_PREFIX = re.compile(
     r"^\s*(?:[-*] +)?(?:[\w-]*(?:co-authored|authored|generated|assisted|signed-off)[\w-]*:|"
     r"(?:🤖\s*)?(?:generated|written|assisted)\s+(?:with|by)\s+)",
@@ -53,10 +56,10 @@ _ROUTINE_WARNING = re.compile(
     re.IGNORECASE,
 )
 _EXCLAMATION = re.compile(r"(?<!\\)!(?=[\s\"'’”)]|$)")
+_ADMONITION_MARKER = re.compile(r"^[ \t]*!!![ \t]+(?=[\w-]+(?:[ \t]|$))")
 _GERUND_TAIL = re.compile(r",\s+(?:ensuring|highlighting)\b", re.IGNORECASE)
 _NOT_JUST = re.compile(r"\bnot just\b", re.IGNORECASE)
 _DEVICE_TRIGGER = re.compile(rb"\bdevice\s*(?::[^=\n]{1,120})?=\s*[rRuU]*['\"]")
-_FLUSH_TRIGGER = re.compile(rb"\bflush\s*=\s*True\b")
 
 _CACHES = {"__pycache__", ".cache", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".ipynb_checkpoints"}
 _GENERATED_DIRS = {".venv", "venv", "build", "dist", "htmlcov", ".tox", ".nox"}
@@ -83,8 +86,6 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
     fence = ""
     in_comment = False
     for number, line in enumerate(text.splitlines(), 1):
-        if kind == "commit" and line.startswith("# "):
-            continue
         if not fence:
             line, in_comment = _without_html_comments(line, in_comment)
         marker = _FENCE.match(line)
@@ -113,14 +114,14 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
             findings.append(("em-dash", number, "Use sentence punctuation in place of the em dash."))
         if _EMOJI.search(plain):
             findings.append(("emoji", number, "Remove the emoji from public prose."))
-        if _EXCLAMATION.search(plain):
+        if _EXCLAMATION.search(_ADMONITION_MARKER.sub("", plain)):
             findings.append(("exclamation", number, "Use neutral sentence punctuation."))
         if _GERUND_TAIL.search(plain):
             findings.append(("gerund-tail", number, "State the result directly in its own clause."))
         if _NOT_JUST.search(plain):
             findings.append(("not-just", number, "State the point directly."))
         trailer = _TRAILER_PREFIX.match(line)
-        if trailer and _AI_TRAILER.search(line, trailer.end()):
+        if trailer and (_AI_TRAILER.match(line, trailer.end()) or _AI_TRAILER_EMAIL.search(line, trailer.end())):
             findings.append(("ai-trailer", number, "Remove the AI attribution trailer."))
 
     if kind == "pr":
@@ -188,7 +189,6 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     if not is_example and not (
         b"warnings" in data
         or (b"device" in data and _DEVICE_TRIGGER.search(data))
-        or (b"flush" in data and _FLUSH_TRIGGER.search(data))
     ):
         return findings
 
@@ -331,15 +331,15 @@ def _check_call(
     is_example: bool,
     findings: list[Finding],
 ) -> None:
+    if name == "warnings.warn" and _is_routine_warning(node):
+        findings.append(("routine-warning", node.lineno, "Use ordinary status output for routine execution."))
+    if not is_example:
+        return
     if name in {"print", "builtins.print"} and any(
         keyword.arg == "flush" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
         for keyword in node.keywords
     ):
         findings.append(("print-flush", node.lineno, "Use normal print() without flush=True."))
-    if name == "warnings.warn" and _is_routine_warning(node):
-        findings.append(("routine-warning", node.lineno, "Use ordinary status output for routine execution."))
-    if not is_example:
-        return
     if name.startswith(("tqdm.", "rich.progress.")) or name == "tqdm":
         findings.append(("example-progress", node.lineno, "Report progress with normal print()."))
     if name == "logging.warning" and _is_routine_warning(node):

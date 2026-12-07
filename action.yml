@@ -33,6 +33,10 @@ runs:
         REVIEW: ${{ inputs.review }}
       run: |
         set -eu
+        if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
+          echo "Use the pull_request event to scan a proposed change." >&2
+          exit 2
+        fi
         args=("$TARGET" --head "$HEAD_REV" --json)
         if [[ "$REQUIRE_EVIDENCE" == true ]]; then args+=(--require-evidence); fi
         if [[ -n "$BASE" ]]; then args+=(--base "$BASE"); fi

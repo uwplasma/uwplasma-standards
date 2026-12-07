@@ -17,13 +17,13 @@ The default input is the committed tree at HEAD. A base selects changed regular 
 
 ## Use the Action
 
-Check out the target with full history. Add a step for `uwplasma/uwplasma-standards` pinned to the reviewed 40-character commit ID. A pull request supplies the base, head and body automatically. On other events the default is a snapshot of HEAD. Use the `repository`, `base`, and `head` inputs to override the target. The action requires Python 3.11 or newer on the runner.
+Check out the target with full history, or fetch both revisions and their merge base. Use the pull_request event for a PR scan. Add a step for `uwplasma/uwplasma-standards` pinned to the reviewed 40-character commit ID. A pull request supplies the base, head and body automatically. On other events the default is a snapshot of HEAD. Use the `repository`, `base`, and `head` inputs to override the target. The action requires Python 3.11 or newer on the runner.
 
 ```yaml
 permissions:
   contents: read
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     with:
       fetch-depth: 0
   - uses: uwplasma/uwplasma-standards@REVIEWED_COMMIT_SHA
@@ -35,7 +35,7 @@ Projects with a tracked file size budget can enforce it with `--max-blob-bytes N
 
 For a scientific gate, pass `require-evidence: 'true'` and paths for both `coverage` and `review`. Generate Cobertura XML from tests on the reviewed head with the scientific modules included. The checker verifies at least 95% of reported executable lines. CI must provide a trusted report and verify the chosen denominator. A line count alone cannot establish physical accuracy.
 
-The review JSON records the exact Git commit, the primary and independent coordinator profiles, and the evidence below. Use one entry per topic in `physics`, `numerics`, `mathematics`, `algorithm`, `solvax`, `jvp`, `vjp`, `device`, `performance`, and `repository-size`. For a passing entry, give a tracked evidence path, a reference such as the paper and equation, and the measured result. For an inapplicable topic give a specific reason. The checker verifies record structure and revision. Independent review verifies the claims, backend runs, timing method, literature and scope. Generate this record outside the target commit to avoid a self-referential revision.
+The review JSON records the exact Git commit, the primary and independent coordinator profiles, and the evidence below. Use one entry per topic in `physics`, `numerics`, `mathematics`, `algorithm`, `solvax`, `jvp`, `vjp`, `device`, `performance`, and `repository-size`. For a passing entry, give a tracked evidence path, a reference such as the paper and equation, and the measured result. Scientific and derivative topics require a test, benchmark, validation or verification path. Supply at least ten characters of detail per result, reference or inapplicability reason. Changes beyond documentation require at least one applicable result. For an inapplicable topic give a specific reason. The checker verifies record structure and revision. Independent review verifies the claims, backend runs, timing method, literature and scope. Generate this record outside the target commit to avoid a self-referential revision.
 
 ```json
 {

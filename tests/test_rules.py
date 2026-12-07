@@ -35,12 +35,15 @@ def test_scans_prose_style_but_ignores_markdown_images_and_inline_code():
         "![Field plot](plot.png)\n"
         "In Python, use `!=`.\n"
         "Move data from /private/tmp/" "session, /data2/" "runs, or /pscratch/" "user.\n"
+        "!!! note\n"
+        '!!! warning "Check the output!"\n'
     )
     assert locations(check_prose(body, kind="markdown")) == [
         ("exclamation", 1),
         ("gerund-tail", 2),
         ("not-just", 3),
         ("private-path", 6),
+        ("exclamation", 8),
     ]
 
 
@@ -84,9 +87,29 @@ def test_prose_understands_code_comments_and_portable_paths():
         ("emoji", 10),
         ("private-path", 11),
     ]
-    assert check_prose("# robust draft comment\nAdd device selection", kind="commit") == []
+    assert locations(check_prose("Add device selection\n\n# A robust default", kind="commit")) == [("prose-term", 3)]
     with pytest.raises(ValueError, match="unknown prose kind"):
         check_prose("Text", kind="email")
+
+
+@pytest.mark.parametrize(
+    "agent", ["Copilot", "GitHub-Copilot[bot]", "Cursor Agent", "Gemini CLI", "Aider", "Windsurf", "Antigravity"]
+)
+def test_agent_trailer_names_are_checked_without_rejecting_prose_mentions(agent):
+    message = f"Compare output from {agent}\n\nCo-authored-by: {agent} <agent@example.org>"
+
+    assert locations(check_prose(message, kind="commit")) == [("ai-trailer", 3)]
+
+
+def test_trailers_preserve_human_coauthors_and_catch_known_bot_addresses():
+    message = (
+        "Preserve prior authorship\n\n"
+        "Co-authored-by: Claude Example <claude@example.org>\n"
+        "Co-authored-by: Alex Cline <alex@openai.com>\n"
+        "Co-authored-by: Agent <noreply@anthropic.com>\n"
+    )
+
+    assert locations(check_prose(message, kind="commit")) == [("ai-trailer", 5)]
 
 
 @pytest.mark.parametrize(
@@ -168,6 +191,13 @@ for index in range(10):
     assert check_file("examples/wave.py", data) == []
     assert check_file("src/tool.py", b"def main(device='auto'):\n    return tuple()\n") == []
     assert check_file("src/tool.py", b"def main():\n    print('Ready')\n") == []
+
+
+def test_flushing_is_allowed_outside_examples():
+    data = b"import warnings\nprint('Ready', flush=True)\n"
+
+    assert check_file("src/tool.py", data) == []
+    assert locations(check_file("examples/tool.py", data)) == [("print-flush", 2)]
 
 
 def test_python_signature_device_defaults_and_unparseable_source():
