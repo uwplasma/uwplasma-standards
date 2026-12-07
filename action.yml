@@ -1,0 +1,47 @@
+name: uwplasma standards
+description: Scan a checked-out Git revision with the offline uwplasma checker
+inputs:
+  repository:
+    description: Path to the target Git checkout
+    default: "."
+  base:
+    description: Base commit available in the checkout (automatic for pull_request)
+    default: ""
+  head:
+    description: Head commit available in the checkout (automatic for pull_request)
+    default: ""
+  coverage:
+    description: Optional Cobertura XML from the target test job
+    default: ""
+  review:
+    description: Optional revision-bound review JSON
+    default: ""
+  require-evidence:
+    description: Require both coverage and review inputs
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CHECKER: ${{ github.action_path }}
+        TARGET: ${{ inputs.repository }}
+        BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        HEAD_REV: ${{ inputs.head || github.event.pull_request.head.sha || 'HEAD' }}
+        COVERAGE: ${{ inputs.coverage }}
+        REQUIRE_EVIDENCE: ${{ inputs.require-evidence }}
+        REVIEW: ${{ inputs.review }}
+      run: |
+        set -eu
+        args=("$TARGET" --head "$HEAD_REV" --json)
+        if [[ "$REQUIRE_EVIDENCE" == true ]]; then args+=(--require-evidence); fi
+        if [[ -n "$BASE" ]]; then args+=(--base "$BASE"); fi
+        if [[ -n "$COVERAGE" ]]; then args+=(--coverage "$COVERAGE"); fi
+        if [[ -n "$REVIEW" ]]; then args+=(--review "$REVIEW"); fi
+        if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          body=$(mktemp "$RUNNER_TEMP/uwplasma-pr.XXXXXXXX")
+          trap 'rm -f "$body"' EXIT
+          python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pull_request"]["body"] or "")' "$GITHUB_EVENT_PATH" > "$body"
+          args+=(--pr-body "$body")
+        fi
+        python3 -I -c 'import os,sys; sys.path.insert(0, os.path.join(os.environ["CHECKER"], "src")); from uwplasma_check.cli import main; sys.exit(main())' "${args[@]}"
