@@ -63,7 +63,7 @@ TEXT = SOURCE_SUFFIXES | PROVENANCE_TEXT | {
 }
 JSON_CONFIG_NAMES = {
     "package.json", "package-lock.json", "composer.json", "deno.json", "tsconfig.json",
-    "jsconfig.json", "pyrightconfig.json", "CMakePresets.json", "codemeta.json", "renovate.json",
+    "jsconfig.json", "pyrightconfig.json", "CMakePresets.json", "codemeta.json", ".zenodo.json", "renovate.json",
     "release-please-config.json", ".release-please-manifest.json", ".devcontainer.json",
     ".babelrc.json", ".eslintrc.json", ".markdownlint.json", ".prettierrc.json", ".stylelintrc.json",
 }
@@ -136,8 +136,8 @@ def scan(args):
         author, committer, body = git(repo, "show", "-s", "--format=%an <%ae>%x00%cn <%ce>%x00%B", commit).decode(errors="replace").split("\0", 2)
         if args.author and author.rsplit(" <", 1)[0] != args.author:
             yield commit, 1, "AUTHOR", "Commit author differs from requested identity"
-        for identity in (author, committer):
-            if re.search(r"\b(?:claude|codex|copilot|chatgpt|gemini)(?:\[bot\]|\b)", identity, re.I):
+        for identity in {author, committer}:
+            if re.search(r"(?:claude|codex|copilot|chatgpt|gemini)\[bot\]|<(?:noreply|bot|codex|claude)@(?:anthropic|openai)\.com>", identity, re.I):
                 yield commit, 1, "AI-IDENTITY", "Review automated attribution in commit metadata"
         for code, line, msg in check_prose(body, kind="commit"):
             yield commit, line, code, msg

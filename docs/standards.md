@@ -63,7 +63,7 @@ Run cross-model review on the current diff and its verification evidence using t
 
 Give reviewers the same revision and applicable requirements. Use a different model family for independent review. Where the active harness specifies Claude for Codex work and Codex for Claude work, follow that routing. Ask reviewers to identify concrete scientific, backend, CI, UX, or submission risks with a location or reproduction. Check findings against the source and use targeted verification to resolve material disagreements. Record the requested and actual model and reasoning settings, reviewed revision, findings, disposition, and any unavailable run. Keep unavailable or unverified review settings visible.
 
-Use the configured reviewer fallback when the preferred profile is unavailable. Record the substitution and its actual settings. If no supported alternative can provide independent review, report the review as pending.
+The supported cross-family fallback profiles are `sonnet-5-5` and `sol-6-2` at medium reasoning. Use the configured reviewer fallback when the preferred profile is unavailable. Record the substitution and its actual settings. If no supported alternative can provide independent review, report the review as pending.
 
 Distinguish repeatable facts from judgments. File presence, literal patterns, command exit status, the coverage calculation, and the recorded author can be verified directly. Minimality, the quality of literature or scientific evidence, clarity of prose, and suitability of a numerical method need human or model review. Style checks can flag suspicious text for inspection. They cannot establish authorship from prose or demonstrate that the owner approved an operation. Check approval against the prompt.
 

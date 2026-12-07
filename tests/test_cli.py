@@ -130,10 +130,13 @@ def test_required_evidence(repo):
 
 
 def test_commit_identity(repo, capsys):
-    git(repo, "-c", "user.name=Codex", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Adjust tests")
+    git(repo, "-c", "user.name=Codex[bot]", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Adjust tests")
     assert main([str(repo), "--base", "HEAD~1", "--author", "Tester"]) == 1
     out = capsys.readouterr().out
     assert "AI-IDENTITY" in out and "AUTHOR" in out
+    git(repo, "-c", "user.name=Claude", "-c", "user.email=claude@example.org",
+        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Check reference")
+    assert main([str(repo), "--base", "HEAD~1"]) == 0
 
 
 def test_media_provenance_and_explicit_example_deck(repo, capsys):
