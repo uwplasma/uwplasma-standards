@@ -39,6 +39,28 @@ def test_scan(repo, capsys):
     assert main([str(repo), "--base", "missing"]) == 2
 
 
+@pytest.mark.parametrize("remove_document", [False, True])
+@pytest.mark.parametrize("keep_other_reference", [False, True])
+def test_diff_rechecks_assets_referenced_in_changed_documents(
+    repo, capsys, remove_document, keep_other_reference
+):
+    if keep_other_reference:
+        (repo / "other.md").write_text("Read fixture.csv. Chart source is chart.png.\n")
+        git(repo, "add", "other.md")
+        git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Document sources")
+    doc = repo / "doc.md"
+    if remove_document:
+        doc.unlink()
+    else:
+        doc.write_text("Overview\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Update documentation")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == int(not keep_other_reference)
+    rows = json.loads(capsys.readouterr().out)
+    expected = set() if keep_other_reference else {("fixture.csv", "DATA"), ("chart.png", "MEDIA")}
+    assert {(row["path"], row["code"]) for row in rows} == expected
+
+
 def test_inputs(repo, tmp_path, capsys):
     cov = tmp_path / "coverage.xml"
     cov.write_text('<coverage lines-covered="94" lines-valid="100"/>')

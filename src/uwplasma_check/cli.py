@@ -58,6 +58,23 @@ def blobs(repo, entries, names):
 DATA = {".json", ".csv", ".tsv", ".nc", ".netcdf", ".npz", ".npy", ".h5", ".hdf5"}
 MEDIA = {".png", ".webp"}
 TEXT = SOURCE_SUFFIXES | {".md", ".markdown", ".rst"}
+REFERENCE = re.compile(rb"(?<![\w.()+-])[\w.()+-]+\.(?:json|csv|tsv|nc|netcdf|npz|npy|h5|hdf5|png|webp)\b", re.I)
+PROVENANCE = re.compile(rb"source|provenance|generat|reproduc|benchmark", re.I)
+
+
+def referenced_assets(name, data, assets, by_basename):
+    for match in set(REFERENCE.findall(data)):
+        paths = by_basename.get(os.fsdecode(match), ())
+        for path in paths:
+            if path == name or path not in assets:
+                continue
+            if len(paths) != 1 and os.fsencode(path) not in data:
+                continue
+            if assets[path] in DATA or (
+                PurePosixPath(name).suffix.lower() in {".md", ".markdown", ".rst", ".txt"}
+                and PROVENANCE.search(data)
+            ):
+                yield path
 
 
 def scan(args):
@@ -68,12 +85,15 @@ def scan(args):
     entries = snapshot(repo, head)
     files = set(entries)
     selected = files
+    changed = set()
+    start = None
     commits = []
     if args.base:
         base = revision(repo, args.base)
         start = git(repo, "merge-base", base, head).decode().strip()
         names = git(repo, "diff", "--no-renames", "--name-only", "-z", start, head)
-        selected = files.intersection(map(os.fsdecode, names.split(b"\0")))
+        changed = {os.fsdecode(name) for name in names.split(b"\0") if name}
+        selected = files & changed
         commits = git(repo, "rev-list", "--reverse", start + ".." + head).decode().split()
     if args.require_evidence and not (args.coverage and args.review):
         raise ValueError("the evidence gate requires both --coverage and --review")
@@ -92,13 +112,26 @@ def scan(args):
         if path:
             for code, line, msg in rules(path):
                 yield path.name, line, code, msg
-    candidates = {}
+    assets = {}
+    by_basename = {}
+    for name in files:
+        path = PurePosixPath(name)
+        suffix = path.suffix.lower()
+        if suffix in DATA | MEDIA and path.name not in {"package-lock.json", "tsconfig.json"}:
+            assets[name] = suffix
+            by_basename.setdefault(path.name, []).append(name)
+    candidates = {name: assets[name] for name in assets.keys() & selected}
+    changed_text = {name for name in changed if PurePosixPath(name).suffix.lower() in TEXT}
+    # Recheck unchanged assets whose references may be removed by this diff.
+    if start and assets and changed_text:
+        before = snapshot(repo, start)
+        for name, data in blobs(repo, before, sorted(changed_text & before.keys())):
+            for asset in referenced_assets(name, data, assets, by_basename):
+                candidates[asset] = assets[asset]
     to_read = []
     for name in sorted(selected):
         path = PurePosixPath(name)
         suffix = path.suffix.lower()
-        if suffix in DATA | MEDIA and path.name not in {"package-lock.json", "tsconfig.json"}:
-            candidates[name] = suffix
         if args.max_blob_bytes and entries[name][1] > args.max_blob_bytes:
             yield name, 1, "SIZE", f"Blob exceeds configured limit of {args.max_blob_bytes} bytes"
         if suffix in TEXT:
@@ -109,10 +142,6 @@ def scan(args):
     decks = {n for n in files if n.endswith(".toml")}
     deck_names = {PurePosixPath(n).name for n in decks}
     # Context outside the diff can supply a reference to a changed fixture.
-    by_basename = {}
-    for name in candidates:
-        by_basename.setdefault(PurePosixPath(name).name, []).append(name)
-    pattern = re.compile(rb"(?<![\w.()+-])[\w.()+-]+\.(?:json|csv|tsv|nc|netcdf|npz|npy|h5|hdf5|png|webp)\b", re.I)
     context = {n for n in files if PurePosixPath(n).suffix.lower() in TEXT} if candidates else set()
     for name, data in blobs(repo, entries, sorted(context.union(to_read))):
         path = PurePosixPath(name)
@@ -124,15 +153,8 @@ def scan(args):
             for code, line, msg in check_file(name, data):
                 yield name, line, code, msg
         if candidates:
-            for match in set(pattern.findall(data)):
-                for item in by_basename.get(os.fsdecode(match), ()):
-                    if item != name and item in candidates and (len(by_basename[os.fsdecode(match)]) == 1 or
-                                               os.fsencode(item) in data):
-                        if candidates[item] in DATA or (
-                            PurePosixPath(name).suffix.lower() in {".md", ".rst", ".txt"}
-                            and re.search(rb"source|provenance|generat|reproduc|benchmark", data, re.I)
-                        ):
-                            del candidates[item]
+            for asset in referenced_assets(name, data, candidates, by_basename):
+                del candidates[asset]
     for name, suffix in candidates.items():
         yield name, 1, "MEDIA" if suffix in MEDIA else "DATA", (
             "Document image source or generation command" if suffix in MEDIA else

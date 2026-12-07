@@ -13,7 +13,7 @@ uwplasma-check path/to/repo --base origin/main --head HEAD --pr-body body.md
 uwplasma-check path/to/repo --require-evidence --coverage coverage.xml --review review.json
 ```
 
-The default input is the committed tree at HEAD. A base selects changed regular files since the merge base, each commit message in the range, and repository context for data references. Findings apply to whole changed files. Edits in the working tree enter the scan once committed. The checker reads Git objects without importing the target project or following its symlinks. Exit codes are 0 for clean, 1 for findings and 2 for incomplete scans or invalid inputs. Use `--json` for machine-readable findings. On a single-author branch, `--base origin/main --author "Rogerio Jorge"` also checks each commit author.
+The default input is the committed tree at HEAD. A base selects changed regular files since the merge base, each commit message in the range, and repository context for data references. The scan also rechecks surviving data and images referenced in changed or deleted files at the merge base. Findings apply to whole changed files. Edits in the working tree enter the scan once committed. The checker reads Git objects without importing the target project or following its symlinks. Exit codes are 0 for clean, 1 for findings and 2 for incomplete scans or invalid inputs. Use `--json` for machine-readable findings. On a single-author branch, `--base origin/main --author "Rogerio Jorge"` also checks each commit author.
 
 ## Use the Action
 

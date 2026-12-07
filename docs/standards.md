@@ -6,7 +6,7 @@ Use these standards when implementing, refactoring, testing, benchmarking, or re
 
 Keep lines of code and the number of touched or added files to the minimum required for a complete, readable change. Reuse repository interfaces, scientific kernels, fixtures, and configuration before adding equivalents. Keep formatting and opportunistic refactoring outside the diff. Review the final diff and explain any substantial increase in code or file count by connecting it to a requirement.
 
-Follow the active repository's or harness's worktree, resource, compatibility, and reviewer rules. Where worktree isolation is required, operate in your own worktree and leave the shared checkout and contributors' changes alone. Use physics or mathematics names for concepts shared across projects. Preserve the project's declared Python and JAX support, including its compatibility handling for optional dependencies.
+Follow the active repository's or harness's worktree, resource, compatibility, and reviewer rules. The shared worktree policy prohibits stashing in base clones. HARTMAX requires Tyler Brandes to review each PR before merge. Where worktree isolation is required, operate in your own worktree and leave the shared checkout and contributors' changes alone. Use physics or mathematics names for concepts shared across projects. Preserve the project's declared Python and JAX support, including its compatibility handling for optional dependencies.
 
 ## JAX and SOLVAX
 
