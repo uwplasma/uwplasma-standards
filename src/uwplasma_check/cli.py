@@ -57,6 +57,11 @@ def blobs(repo, entries, names):
 
 DATA = {".json", ".csv", ".tsv", ".nc", ".netcdf", ".npz", ".npy", ".h5", ".hdf5"}
 MEDIA = {".png", ".webp"}
+BINARY_SUFFIXES = MEDIA | {
+    ".jpg", ".jpeg", ".gif", ".pdf", ".ico", ".zip", ".whl", ".gz", ".xz", ".bz2",
+    ".npz", ".npy", ".nc", ".netcdf", ".h5", ".hdf5", ".ttf", ".woff", ".woff2",
+    ".mp4", ".mov", ".so", ".dylib", ".dll", ".pyc",
+}
 PROVENANCE_TEXT = {".md", ".markdown", ".rst", ".txt", ".tex", ".html", ".htm", ".adoc", ".org"}
 TEXT = SOURCE_SUFFIXES | PROVENANCE_TEXT | {
     ".in", ".input", ".nml", ".f95", ".m", ".r", ".js", ".jsx", ".ts", ".tsx", ".xml",
@@ -137,7 +142,7 @@ def scan(args):
         if args.author and author.rsplit(" <", 1)[0] != args.author:
             yield commit, 1, "AUTHOR", "Commit author differs from requested identity"
         for identity in {author, committer}:
-            if re.search(r"(?:claude|codex|copilot|chatgpt|gemini)\[bot\]|<(?:noreply|bot|codex|claude)@(?:anthropic|openai)\.com>", identity, re.I):
+            if re.search(r"(?:claude|codex|copilot|chatgpt|gemini|antigravity|cursor|windsurf|aider|cline|devin)\[bot\]|<(?:noreply|bot|codex|claude)@(?:anthropic|openai)\.com>", identity, re.I):
                 yield commit, 1, "AI-IDENTITY", "Review automated attribution in commit metadata"
         for code, line, msg in check_prose(body, kind="commit"):
             yield commit, line, code, msg
@@ -147,6 +152,9 @@ def scan(args):
         if path:
             for code, line, msg in rules(path):
                 yield path.name, line, code, msg
+    for path in args.comment:
+        for code, line, msg in check_prose(path.read_text(encoding="utf-8"), kind="comment"):
+            yield path.name, line, code, msg
     assets = {}
     by_basename = {}
     for name in files:
@@ -171,7 +179,7 @@ def scan(args):
         suffix = path.suffix.lower()
         if args.max_blob_bytes and entries[name][1] > args.max_blob_bytes:
             yield name, 1, "SIZE", f"Blob exceeds configured limit of {args.max_blob_bytes} bytes"
-        if suffix in TEXT:
+        if suffix not in BINARY_SUFFIXES:
             to_read.append(name)
         else:
             for code, line, msg in check_file(name, b""):
@@ -206,6 +214,8 @@ def main(argv=None):
     parser.add_argument("--max-blob-bytes", type=int, help="enforce a project-specific Git blob size limit")
     parser.add_argument("--author", help="expected human author for every commit in the selected range")
     parser.add_argument("--pr-body", type=Path)
+    parser.add_argument("--comment", action="append", type=Path, default=[], metavar="FILE",
+                        help="check public comment text (repeat for multiple files)")
     parser.add_argument("--coverage", type=Path, help="Cobertura XML")
     parser.add_argument("--review", type=Path, help="revision-bound scientific review JSON")
     parser.add_argument("--require-evidence", action="store_true")

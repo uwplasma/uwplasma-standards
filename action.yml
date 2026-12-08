@@ -10,6 +10,9 @@ inputs:
   head:
     description: Head commit available in the checkout (automatic for pull_request)
     default: ""
+  comment:
+    description: Optional file containing public comment text
+    default: ""
   coverage:
     description: Optional Cobertura XML from the target test job
     default: ""
@@ -28,6 +31,7 @@ runs:
         TARGET: ${{ inputs.repository }}
         BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
         HEAD_REV: ${{ inputs.head || github.event.pull_request.head.sha || 'HEAD' }}
+        COMMENT: ${{ inputs.comment }}
         COVERAGE: ${{ inputs.coverage }}
         REQUIRE_EVIDENCE: ${{ inputs.require-evidence }}
         REVIEW: ${{ inputs.review }}
@@ -40,12 +44,30 @@ runs:
         args=("$TARGET" --head "$HEAD_REV" --json)
         if [[ "$REQUIRE_EVIDENCE" == true ]]; then args+=(--require-evidence); fi
         if [[ -n "$BASE" ]]; then args+=(--base "$BASE"); fi
+        if [[ -n "$COMMENT" ]]; then args+=(--comment "$COMMENT"); fi
         if [[ -n "$COVERAGE" ]]; then args+=(--coverage "$COVERAGE"); fi
         if [[ -n "$REVIEW" ]]; then args+=(--review "$REVIEW"); fi
-        if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-          body=$(mktemp "$RUNNER_TEMP/uwplasma-pr.XXXXXXXX")
-          trap 'rm -f "$body"' EXIT
-          python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pull_request"]["body"] or "")' "$GITHUB_EVENT_PATH" > "$body"
-          args+=(--pr-body "$body")
-        fi
+        case "$GITHUB_EVENT_NAME" in
+          pull_request|issue_comment|pull_request_review_comment|pull_request_review)
+            message=$(mktemp "$RUNNER_TEMP/uwplasma-message.XXXXXXXX")
+            trap 'rm -f "$message" "${message}.body"' EXIT
+            python3 -I - "$message" <<'PYTHON'
+        import json
+        import os
+        import sys
+        from pathlib import Path
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        path = Path(sys.argv[1])
+        event_name = os.environ["GITHUB_EVENT_NAME"]
+        if event_name == "pull_request":
+            path.write_text(event["pull_request"]["title"], encoding="utf-8")
+            Path(str(path) + ".body").write_text(event["pull_request"]["body"] or "", encoding="utf-8")
+        else:
+            field = "review" if event_name == "pull_request_review" else "comment"
+            path.write_text(event[field]["body"] or "", encoding="utf-8")
+        PYTHON
+            args+=(--comment "$message")
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--pr-body "${message}.body"); fi
+            ;;
+        esac
         python3 -I -c 'import os,sys; sys.path.insert(0, os.path.join(os.environ["CHECKER"], "src")); from uwplasma_check.cli import main; sys.exit(main())' "${args[@]}"

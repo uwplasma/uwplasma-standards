@@ -1,7 +1,9 @@
 """Deterministic checks for public prose, tracked files, and Python examples."""
 
 import ast
+import io
 import re
+import tokenize
 from pathlib import PurePosixPath
 
 Finding = tuple[str, int, str]
@@ -29,18 +31,37 @@ _EMOJI = re.compile(
     r"|[\u2600-\u27BF]\uFE0F|[\u2705\u274C\u26A0]|[0-9#*]\uFE0F?\u20E3"
 )
 _AI_TRAILER = re.compile(
-    r"\s*\[?(?:Claude(?:\s+(?:Code|(?:Sonnet|Opus|Haiku)(?:[-\s][\d.]+)?))?|ChatGPT|"
-    r"(?:OpenAI[ -]+)?Codex(?:\s+CLI)?|(?:GitHub[ -]+)?Copilot|OpenAI|Gemini(?:\s+CLI)?|"
-    r"Cursor(?:\s+Agent)?|Windsurf|Aider|Cline|(?:Google\s+)?Antigravity|Devin\s+AI)"
+    r"\s*\[?(?:(?:OpenAI|GitHub|Google)[ -]+)?"
+    r"(?:Claude|ChatGPT|Codex|Copilot|OpenAI|Gemini|Cursor|Windsurf|Aider|Cline|Antigravity|Devin|"
+    r"gpt[- ]?\d(?:[.-]\d+)*|(?:sonnet|opus|haiku|fable|astra|carbon)[- ]\d(?:[.-]\d+)*|"
+    r"AI|LLMs?|(?:coding|sub)[ -]*agent|agent)"
+    r"(?:[ -]+(?:AI|Code|CLI|Agent|Assistant|Sonnet|Opus|Haiku|Pro|Flash|Preview|Thinking|v?\d+(?:[.-]\d+)*))*"
     r"(?=\s*(?:[<\[\](:.,]|$))",
     re.IGNORECASE,
 )
-_AI_TRAILER_EMAIL = re.compile(r"\b(?:noreply|bot|codex|claude)@(?:anthropic|openai)\.com\b", re.IGNORECASE)
+_BOT_MAILBOX = r"(?:noreply|bot|codex|claude)@(?:anthropic|openai)\.com"
+_AI_TRAILER_EMAIL = re.compile(rf"\b{_BOT_MAILBOX}\b", re.IGNORECASE)
+_REFERENCE_PATTERN = (
+    r"\b(?:Claude|Codex|ChatGPT|Copilot|Gemini|Antigravity|Windsurf|Aider|Cline|Devin|OpenAI|"
+    r"gpt[- ]?\d[\d.]*|(?:sonnet|opus|haiku|fable|astra|carbon)[- ]\d(?:[.-]\d)*|"
+    r"artificial[ -]+intelligence|large[ -]+language[ -]+models?|"
+    r"(?:ai|coding)[ -]+agents?|ai[ -]+(?:generated|assisted|written)|(?:sub|multi)[ -]*agents?|"
+    rf"cursor(?:[ -]+(?:agent|ai)|\.com)?|AI|LLMs?|agents?|{_BOT_MAILBOX})\b"
+)
+_REFERENCE = re.compile(_REFERENCE_PATTERN, re.IGNORECASE)
+REFERENCE_CANDIDATE = re.compile(_REFERENCE_PATTERN.encode("ascii"), re.IGNORECASE)
 _TRAILER_PREFIX = re.compile(
-    r"^\s*(?:[-*] +)?(?:[\w-]*(?:co-authored|authored|generated|assisted|signed-off)[\w-]*:|"
+    r"^\s*(?:<!--\s*|\.\.\s+)?(?:[-*>] +)*"
+    r"(?:author:|[\w-]*(?:authored|generated|assisted|signed-off|reviewed|acked|tested|reported|suggested)[\w-]*:|"
     r"(?:🤖\s*)?(?:generated|written|assisted)\s+(?:with|by)\s+)",
     re.IGNORECASE,
 )
+_HUMAN_TRAILER = re.compile(
+    r"\s*(?:[-*>] +)*(?:author|(?:co-authored|authored|signed-off|reviewed|acked|tested|reported|suggested)-by):"
+    r"\s*(?P<name>[^<>]+)\s+<[^<>\s]+@[^<>\s]+>\s*$",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_NAMES = {"claude", "cline", "devin"}
 _PRIVATE_PATH = re.compile(
     r"(?<![\w/:])(?:/(?:Users|home|scratch|data2|pscratch|private/tmp|private/var/folders)/[\w.-]+|"
     r"[A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+[\w.-]+)",
@@ -68,6 +89,12 @@ _GENERATED_SUFFIXES = {".log", ".pyc", ".pyo"}
 _PLATFORM_VARIABLES = {"JAX_PLATFORM_NAME", "JAX_PLATFORMS"}
 SOURCE_SUFFIXES = {".py", ".sh", ".bash", ".toml", ".yaml", ".yml", ".json", ".cfg", ".ini", ".txt", ".cff",
                    ".c", ".cc", ".cpp", ".cu", ".h", ".hpp", ".f", ".f90", ".jl"}
+_HASH_COMMENTS = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|(?P<comment>\#[^\n]*)")
+_FORTRAN_COMMENTS = re.compile(r"\"(?:\"\"|[^\"\n])*\"|'(?:''|[^'\n])*'|(?P<comment>![^\n]*)")
+_C_COMMENTS = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)")
+_SOURCE_COMMENTS = dict.fromkeys({".sh", ".bash", ".jl"}, _HASH_COMMENTS)
+_SOURCE_COMMENTS.update(dict.fromkeys({".c", ".cc", ".cpp", ".cu", ".h", ".hpp"}, _C_COMMENTS))
+_SOURCE_COMMENTS.update(dict.fromkeys({".f", ".f90"}, _FORTRAN_COMMENTS))
 _PATH_PREFIXES = (b"/Users/", b"/users/", b"/home/", b"/scratch/", b"/data2/", b"/pscratch/", b"/private/", b":\\", b":/")
 _EXAMPLE_PARAMETERS = {
     "atol", "beta", "device", "dt", "dtype", "input_file", "max_steps", "n_steps", "nfp", "niter",
@@ -76,8 +103,8 @@ _EXAMPLE_PARAMETERS = {
 
 
 def check_prose(text: str, *, kind: str) -> list[Finding]:
-    """Check Markdown, PR bodies, or commit messages with 1-based line numbers."""
-    if kind not in {"markdown", "pr", "commit"}:
+    """Check documentation, PR bodies, comments or commits with 1-based lines."""
+    if kind not in {"markdown", "pr", "comment", "commit"}:
         raise ValueError(f"unknown prose kind {kind!r}")
 
     findings: list[Finding] = []
@@ -86,6 +113,9 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
     fence = ""
     in_comment = False
     for number, line in enumerate(text.splitlines(), 1):
+        finding = _reference_finding(number, line)
+        if finding:
+            findings.append(finding)
         if not fence:
             line, in_comment = _without_html_comments(line, in_comment)
         marker = _FENCE.match(line)
@@ -120,9 +150,6 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
             findings.append(("gerund-tail", number, "State the result directly in its own clause."))
         if _NOT_JUST.search(plain):
             findings.append(("not-just", number, "State the point directly."))
-        trailer = _TRAILER_PREFIX.match(line)
-        if trailer and (_AI_TRAILER.match(line, trailer.end()) or _AI_TRAILER_EMAIL.search(line, trailer.end())):
-            findings.append(("ai-trailer", number, "Remove the AI attribution trailer."))
 
     if kind == "pr":
         if tuple(heading for _, heading in headings) != PR_HEADINGS:
@@ -134,6 +161,21 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
             if heading in PR_HEADINGS and number not in filled_sections
         )
     return sorted(findings, key=lambda finding: (finding[1], finding[0]))
+
+
+def _reference_finding(number: int, line: str) -> Finding | None:
+    trailer = _TRAILER_PREFIX.match(line)
+    if trailer and (_AI_TRAILER.match(line, trailer.end()) or _AI_TRAILER_EMAIL.search(line, trailer.end())):
+        return "ai-trailer", number, "Remove the automated attribution trailer."
+    identity = _HUMAN_TRAILER.fullmatch(line)
+    if identity:
+        if any(match[0].lower() not in _AMBIGUOUS_NAMES for match in _REFERENCE.finditer(identity["name"])):
+            return "ai-trailer", number, "Remove the automated attribution trailer."
+        return None
+    match = _REFERENCE.search(line)
+    if match:
+        return "ai-reference", number, f"Remove the reference to {match[0]!r}."
+    return None
 
 
 def _without_html_comments(line: str, in_comment: bool) -> tuple[str, bool]:
@@ -172,6 +214,9 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     if suffix in {".md", ".markdown", ".rst"}:
         return check_prose(data.decode("utf-8", errors="replace"), kind="markdown")
     findings = []
+    has_reference = b"\0" not in data and REFERENCE_CANDIDATE.search(data) is not None
+    if has_reference and suffix != ".py":
+        findings.extend(_text_references(data.decode("utf-8", errors="replace"), suffix))
     if suffix in SOURCE_SUFFIXES and any(prefix in data for prefix in _PATH_PREFIXES):
         findings.extend(
             _path_finding(number)
@@ -187,7 +232,7 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     if suffix != ".py":
         return sorted(findings, key=lambda finding: (finding[1], finding[0]))
     if not is_example and not (
-        b"warnings" in data
+        has_reference or b"warnings" in data
         or (b"device" in data and _DEVICE_TRIGGER.search(data))
     ):
         return findings
@@ -197,21 +242,64 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     except (SyntaxError, ValueError) as error:
         findings.append(("python-syntax", getattr(error, "lineno", None) or 1, "Python source could not be parsed."))
     else:
-        findings.extend(_check_python(tree, is_example, not file.name.startswith("_")))
+        findings.extend(_check_python(tree, is_example, not file.name.startswith("_"), has_reference))
+    if has_reference and any(b"#" in line and REFERENCE_CANDIDATE.search(line) for line in data.splitlines()):
+        findings.extend(_python_comment_references(data))
     return sorted(set(findings), key=lambda finding: (finding[1], finding[0], finding[2]))
 
 
-def _check_python(tree: ast.Module, is_example: bool, public_name: bool) -> list[Finding]:
+def _text_references(text: str, suffix: str) -> list[Finding]:
+    comments = _SOURCE_COMMENTS.get(suffix)
+    if comments is None:
+        return _reference_lines(text, 1)
+
+    findings = []
+    offset, number = 0, 1
+    for match in comments.finditer(text):
+        number += text.count("\n", offset, match.start())
+        offset = match.start()
+        if match["comment"]:
+            findings.extend(_reference_lines(match["comment"], number, strip_comment=True))
+    return findings
+
+
+def _reference_lines(text: str, start: int, *, strip_comment: bool = False) -> list[Finding]:
+    findings = []
+    for number, line in enumerate(text.splitlines(), start):
+        if strip_comment:
+            line = line.lstrip("#/* !\t")
+        finding = _reference_finding(number, line)
+        if finding:
+            findings.append(finding)
+    return findings
+
+
+def _python_comment_references(data: bytes) -> list[Finding]:
+    findings = []
+    try:
+        for token in tokenize.tokenize(io.BytesIO(data).readline):
+            if token.type == tokenize.COMMENT:
+                findings.extend(_reference_lines(token.string, token.start[0], strip_comment=True))
+    except (SyntaxError, UnicodeError, tokenize.TokenError):
+        pass
+    return findings
+
+
+def _check_python(tree: ast.Module, is_example: bool, public_name: bool, has_reference: bool) -> list[Finding]:
     aliases = {}
     relevant = []
+    findings = []
     for node in ast.walk(tree):
+        if has_reference and isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                findings.extend(_reference_lines(first.value.value, first.value.lineno))
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             _record_import(node, aliases)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Call, ast.Assign, ast.AnnAssign)) or (
             is_example and isinstance(node, (ast.Compare, ast.Name, ast.Attribute))
         ):
             relevant.append(node)
-    findings = []
     if is_example:
         findings.extend(
             ("example-cli", line, "Use the example's configuration or edit parameters in the flat driver.")

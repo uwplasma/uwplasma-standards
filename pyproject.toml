@@ -27,5 +27,6 @@ testpaths = ["tests"]
 source = ["uwplasma_check"]
 
 [tool.coverage.report]
-fail_under = 95
+fail_under = 98
+precision = 2
 show_missing = true

@@ -19,3 +19,4 @@ jobs:
       - run: python -m pip install '.[test]'
       - run: python -m coverage run -m pytest -q
       - run: python -m coverage report
+      - run: uwplasma-check .

@@ -63,6 +63,7 @@ def test_prose_checks_results_in_line_order():
         ("emoji", 2),
         ("private-path", 3),
         ("ai-trailer", 4),
+        ("ai-reference", 6),
     ]
 
 
@@ -83,6 +84,7 @@ def test_prose_understands_code_comments_and_portable_paths():
 
     assert locations(check_prose(text, kind="markdown")) == [
         ("private-path", 6),
+        ("ai-reference", 9),
         ("ai-trailer", 10),
         ("emoji", 10),
         ("private-path", 11),
@@ -95,10 +97,10 @@ def test_prose_understands_code_comments_and_portable_paths():
 @pytest.mark.parametrize(
     "agent", ["Copilot", "GitHub-Copilot[bot]", "Cursor Agent", "Gemini CLI", "Aider", "Windsurf", "Antigravity"]
 )
-def test_agent_trailer_names_are_checked_without_rejecting_prose_mentions(agent):
+def test_agent_trailer_names_and_prose_mentions_are_checked(agent):
     message = f"Compare output from {agent}\n\nCo-authored-by: {agent} <agent@example.org>"
 
-    assert locations(check_prose(message, kind="commit")) == [("ai-trailer", 3)]
+    assert locations(check_prose(message, kind="commit")) == [("ai-reference", 1), ("ai-trailer", 3)]
 
 
 def test_trailers_preserve_human_coauthors_and_catch_known_bot_addresses():
@@ -107,9 +109,100 @@ def test_trailers_preserve_human_coauthors_and_catch_known_bot_addresses():
         "Co-authored-by: Claude Example <claude@example.org>\n"
         "Co-authored-by: Alex Cline <alex@openai.com>\n"
         "Co-authored-by: Agent <noreply@anthropic.com>\n"
+        "Reviewed-by: Claude Code <automation@example.org>\n"
+        "Reviewed-by: Ada <ada@example.org>\n"
     )
 
-    assert locations(check_prose(message, kind="commit")) == [("ai-trailer", 5)]
+    assert locations(check_prose(message, kind="commit")) == [("ai-trailer", 5), ("ai-trailer", 6)]
+
+
+def test_email_only_trailers_are_checked_in_source_comments_and_documentation():
+    account = "noreply@anthropic.com"
+    assert locations(check_file("src/setup.py", f"# Co-authored-by: <{account}>\n".encode())) == [
+        ("ai-trailer", 1),
+    ]
+    assert locations(check_file("README", f"Co-authored-by: <{account}>\n".encode())) == [("ai-trailer", 1)]
+
+
+@pytest.mark.parametrize(
+    "trailer",
+    ["Co-authored-by: GPT-5", "Reviewed-by: Gemini 2", "Co-authored-by: Claude Code Agent",
+     "Tested-by: Claude", "Suggested-by: Claude", "Acked-by: Claude", "Co-authored-by: The ChatGPT Tool",
+     "Reviewed-by: Research LLM Team"],
+)
+def test_recognized_trailer_models_and_roles_are_not_treated_as_human_identity(trailer):
+    assert locations(check_prose(f"{trailer} <human@example.org>", kind="commit")) == [("ai-trailer", 1)]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["Claude", "Codex", "ChatGPT", "Copilot", "Gemini", "Antigravity", "Cursor", "Windsurf", "Aider", "Cline",
+     "Devin", "LLM", "AI", "AI agent", "coding agent", "subagent", "multi-agent", "AI-generated", "AI-assisted",
+     "gpt-6.2", "sonnet-5-5", "reviewed by an agent", "agents", "agent", "llm", "ai", "cursor",
+     "artificial intelligence", "large language models"],
+)
+def test_public_comment_catches_reference_forms(reference):
+    assert locations(check_prose(f"We used {reference} in this change.", kind="comment")) == [("ai-reference", 1)]
+
+
+def test_documentation_catches_references_in_hidden_markdown_rst_and_pr_content():
+    body = "\n\n".join(f"## {heading}\n\nMeasured on four ranks." for heading in PR_HEADINGS)
+    body += "\n<!-- reviewed by Gemini -->\n```sh\ncodex --help\n```\nUse `copilot` for generation."
+    first = len(body.splitlines()) - 4
+    assert locations(check_prose(body, kind="pr")) == [
+        ("ai-reference", first), ("ai-reference", first + 2), ("ai-reference", first + 4),
+    ]
+    assert locations(check_file("docs/repro.rst", b"Source\n======\n\n.. Processed using ChatGPT")) == [
+        ("ai-reference", 4),
+    ]
+
+
+def test_python_catches_comments_and_docstrings_but_ignores_identifiers_and_values():
+    code = b'''"""Weighting operator.
+
+This was reviewed by Gemini.
+"""
+cursor = sql.cursor()
+name = "Cursor"
+flag = "# Antigravity"
+# Originally prototyped by Aider.
+class Solver:
+    """A solver drafted by a coding agent."""
+    def run(self):
+        """Numerical solve."""
+        pass  # Co-authored-by: Copilot <example@example.org>
+'''
+    assert locations(check_file("src/solver.py", code)) == [
+        ("ai-reference", 3), ("ai-reference", 8), ("ai-reference", 10), ("ai-trailer", 13),
+    ]
+
+
+def test_python_comments_are_checked_even_when_ast_parsing_fails():
+    code = b"invalid =\n# reviewed by Devin\n"
+    assert locations(check_file("src/solver.py", code)) == [("python-syntax", 1), ("ai-reference", 2)]
+
+
+@pytest.mark.parametrize("path", ["notes.txt", "report.html", "CHANGELOG", "machine.dat"])
+def test_unclassified_text_is_checked_but_binary_is_ignored(path):
+    assert locations(check_file(path, b"Reviewed by a large LLM.\n")) == [("ai-reference", 1)]
+    assert check_file(path, b"\0Reviewed by a large LLM.\n") == []
+
+
+@pytest.mark.parametrize("path", ["ci.sh", "script.jl"])
+def test_hash_comments_are_checked_without_treating_quoted_hash_as_comment(path):
+    data = b'update = "# generated using Codex"\n# Generated using Codex\n'
+    assert locations(check_file(path, data)) == [("ai-reference", 2)]
+
+
+@pytest.mark.parametrize("path", ["workflow.yaml", "tool.toml", "setup.cfg", "options.json"])
+def test_structured_text_names_and_values_are_checked(path):
+    data = b'name: "Generated with Copilot"\n# Reviewed by Gemini\n'
+    assert locations(check_file(path, data)) == [("ai-reference", 1), ("ai-reference", 2)]
+
+
+def test_c_like_block_and_line_comments_use_source_line_numbers():
+    code = b'char *s = "// Claude";\n/*\n * reviewed by Claude\n */\n// used ChatGPT\n'
+    assert locations(check_file("src/kernel.c", code)) == [("ai-reference", 3), ("ai-reference", 5)]
 
 
 @pytest.mark.parametrize(

@@ -107,22 +107,32 @@ def test_inputs(repo, tmp_path, capsys):
 def test_review(repo):
     (repo / "tests").mkdir()
     (repo / "tests/physics.py").write_text("assert 2 + 2 == 4")
-    git(repo, "add", "tests/physics.py")
-    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Check arithmetic")
+    (repo / "benchmarks").mkdir()
+    (repo / "benchmarks/simulation.py").write_text("print('complete')")
+    git(repo, "add", "tests/physics.py", "benchmarks/simulation.py")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add verification inputs")
     head = git(repo, "rev-parse", "HEAD")
-    record = {"revision": head, "primary": {"model": "sol-6-2", "effort": "medium"},
-              "reviewer": {"model": "fable-5-2", "effort": "low"},
-              "evidence": {t: {"status": "inapplicable", "reason": "Documentation only"}
-                           for t in SCIENTIFIC}}
-    record["evidence"]["physics"] = {"status": "pass", "path": "tests/physics.py", "reference": "Published reference Eq. 1",
-                                     "result": "Relative error 1e-8"}
+    evidence = {
+        topic: {"status": "pass", "path": "tests/physics.py", "reference": "Published reference Eq. 1",
+                "result": "Relative error 1e-8"}
+        for topic in SCIENTIFIC
+    }
+    evidence["simulation"]["path"] = "benchmarks/simulation.py"
+    evidence["literature"]["path"] = "doc.md"
+    record = {"revision": head, "author": "contributor-17", "verifier": "reviewer-42",
+              "evidence": evidence}
     path = repo / "review.json"
     path.write_text(json.dumps(record))
-    assert main([str(repo), "--review", str(path), "--base", "HEAD"]) == 0
-    record["reviewer"]["model"] = "sol-6-2"
-    record["evidence"].pop("jvp")
+    coverage = repo / "results.xml"
+    coverage.write_text('<coverage lines-covered="95" lines-valid="100"/>')
+    assert main([str(repo), "--review", str(path), "--coverage", str(coverage),
+                 "--require-evidence", "--base", "HEAD"]) == 0
+    record["verifier"] = " Contributor-17 "
+    record["evidence"].pop("literature")
     path.write_text(json.dumps(record))
-    assert {r[0] for r in review_result(path, "other", {"tests/physics.py"})} == {"E002", "E003", "E004"}
+    tracked = {"tests/physics.py", "benchmarks/simulation.py", "doc.md"}
+    codes = [r[0] for r in review_result(path, "other", tracked)]
+    assert codes == ["E002", "E003", "E004"]
 
 
 def test_required_evidence(repo):
@@ -161,14 +171,13 @@ def test_source_bytes_and_size_budget(repo, capsys):
 
 
 def test_evidence_claim_scope(tmp_path):
-    record = {"revision": "abc", "primary": {"model": "sol-6-2", "effort": "low"},
-              "reviewer": {"model": "sonnet-5-5", "effort": "medium"},
+    record = {"revision": "abc", "author": "setup contributor", "verifier": "",
               "evidence": {topic: {"status": "inapplicable", "reason": "Editorial change only"}
                            for topic in SCIENTIFIC}}
     path = tmp_path / "record"
     path.write_text(json.dumps(record))
     assert {r[0] for r in review_result(path, "abc", {"lib.py"})} == {"E003", "E005"}
-    record["primary"]["effort"] = "medium"
+    record["verifier"] = " independent checker "
     path.write_text(json.dumps(record))
     assert not list(review_result(path, "abc", {"lib.py"}, {"notes.md"}))
     record["evidence"]["physics"] = {"status": "pass", "path": "README.md",
@@ -178,6 +187,41 @@ def test_evidence_claim_scope(tmp_path):
     assert len([r for r in review_result(path, "abc", {"README.md"}) if r[0] == "E004"]) == 2
 
 
+@pytest.mark.parametrize(("author", "verifier", "expected"), [
+    ("submission/id-26", "review/id-91", []),
+    ("Group/Person", " group/person ", ["E003"]),
+    ("submitter", " \t", ["E003"]),
+    (73, "verifier", ["E003"]),
+    (None, "verifier", ["E003"]),
+])
+def test_review_identifiers_are_user_neutral(tmp_path, author, verifier, expected):
+    path = tmp_path / "record"
+    record = {
+        "revision": "abc", "author": author, "verifier": verifier,
+        "evidence": {topic: {"status": "inapplicable", "reason": "Editorial change only"}
+                     for topic in SCIENTIFIC},
+    }
+    path.write_text(json.dumps(record))
+    assert [finding[0] for finding in review_result(path, "abc", {"notes.md"})] == expected
+
+
+def test_gradient_and_simulation_require_tracked_executable_checks(tmp_path):
+    path = tmp_path / "record"
+    evidence = {topic: {"status": "inapplicable", "reason": "Components were unchanged"}
+                for topic in SCIENTIFIC}
+    evidence["grad"] = {"status": "pass", "path": "tests/gradient.md", "reference": "Analytic derivative",
+                        "result": "Relative error 1e-8"}
+    evidence["simulation"] = {"status": "pass", "path": "benchmarks/run.py", "reference": "Published results",
+                              "result": "Relative error 2e-3"}
+    path.write_text(json.dumps({
+        "revision": "abc", "author": "contributor", "verifier": "independent checker", "evidence": evidence,
+    }))
+    findings = list(review_result(path, "abc", {"tests/gradient.md"}, set()))
+    assert [(code, message.rsplit(" ", 1)[-1]) for code, _, message in findings] == [
+        ("E004", "grad"), ("E004", "simulation"),
+    ]
+
+
 def test_diagnostic_path_escaping(repo, capsys):
     (repo / "::name\nsecond-line.ipynb").write_bytes(b"")
     git(repo, "add", ".")
@@ -185,3 +229,18 @@ def test_diagnostic_path_escaping(repo, capsys):
     assert main([str(repo), "--base", "HEAD~1"]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 2 and lines[0].startswith("./::name\\nsecond-line")
+
+
+def test_repeatable_comments_and_extensionless_files(repo, tmp_path, capsys):
+    (repo / "NOTICE").write_text("Written with ChatGPT.\n")
+    (repo / "opaque").write_bytes(b"\x00ChatGPT")
+    git(repo, "add", "NOTICE", "opaque")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add notices")
+    paths = [tmp_path / name for name in ("comment-one", "comment-two")]
+    for path in paths:
+        path.write_text("Please revise line 1.\nThe LLM suggested this.\n")
+    assert main([str(repo), "--base", "HEAD~1", "--comment", str(paths[0]),
+                 "--comment", str(paths[1]), "--json"]) == 1
+    findings = json.loads(capsys.readouterr().out)
+    assert {(r["path"], r["line"]) for r in findings} == {
+        ("NOTICE", 1), ("comment-one", 2), ("comment-two", 2)}
