@@ -401,6 +401,7 @@ _CONFIG_CALLS = {
     "jax.config.update", "os.environ.setdefault",
 }
 _CONSTANT_MODULES = {"math", "numpy", "jax.numpy"}
+_BANNER_CALLS = {"jax.devices", "jax.device_count", "jax.default_backend"}
 
 
 def _late_parameters(tree: ast.Module, aliases: dict[str, tuple[str, int]]) -> list[Finding]:
@@ -438,8 +439,9 @@ def _is_setup(node: ast.stmt, aliases: dict[str, tuple[str, int]], parameters: s
     if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
         name = _dotted_name(node.value.func, aliases)
         arguments = [*node.value.args, *(keyword.value for keyword in node.value.keywords)]
-        return name in _CONFIG_CALLS | {"print", "builtins.print"} and all(
-            _is_pure(argument, aliases, parameters) for argument in arguments
+        banner = name in {"print", "builtins.print"}
+        return (banner or name in _CONFIG_CALLS) and all(
+            _is_pure(argument, aliases, parameters, banner) for argument in arguments
         )
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -451,15 +453,19 @@ def _is_setup(node: ast.stmt, aliases: dict[str, tuple[str, int]], parameters: s
     return False
 
 
-def _is_pure(node: ast.AST | None, aliases: dict[str, tuple[str, int]], parameters: set[str]) -> bool:
+def _is_pure(
+    node: ast.AST | None, aliases: dict[str, tuple[str, int]], parameters: set[str], banner: bool = False
+) -> bool:
     def pure(child: ast.AST | None) -> bool:
-        return _is_pure(child, aliases, parameters)
+        return _is_pure(child, aliases, parameters, banner)
 
     if isinstance(node, ast.Constant):
         return True
     if isinstance(node, ast.Name):
         return node.id in parameters or node.id == "__file__"
     if isinstance(node, ast.Attribute):
+        if node.attr == "__version__" and banner or _dotted_name(node, aliases) == "os.environ":
+            return True
         return _dotted_name(node.value, aliases) in _CONSTANT_MODULES or (
             node.attr in _PATH_ATTRIBUTES and pure(node.value)
         )
@@ -481,7 +487,9 @@ def _is_pure(node: ast.AST | None, aliases: dict[str, tuple[str, int]], paramete
         arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
         function = node.func
         path_method = isinstance(function, ast.Attribute) and function.attr in _PATH_METHODS and pure(function.value)
-        return (path_method or _dotted_name(function, aliases) in _PURE_CALLS) and all(map(pure, arguments))
+        name = _dotted_name(function, aliases)
+        allowed = path_method or name in _PURE_CALLS or banner and name in _BANNER_CALLS
+        return allowed and all(map(pure, arguments))
     return False
 
 
