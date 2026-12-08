@@ -31,7 +31,7 @@ _EMOJI = re.compile(
     r"|[\u2600-\u27BF]\uFE0F|[\u2705\u274C\u26A0]|[0-9#*]\uFE0F?\u20E3"
 )
 _AI_TRAILER = re.compile(
-    r"\s*\[?(?:(?:OpenAI|GitHub|Google)[ -]+)?"
+    r"\s*\[?(?:(?:Anthropic|OpenAI|GitHub|Google)[ -]+)?"
     r"(?:Claude|ChatGPT|Codex|Copilot|OpenAI|Gemini|Cursor|Windsurf|Aider|Cline|Antigravity|Devin|"
     r"gpt[- ]?\d(?:[.-]\d+)*|(?:sonnet|opus|haiku|fable|astra|carbon)[- ]\d(?:[.-]\d+)*|"
     r"AI|LLMs?|(?:coding|sub)[ -]*agent|agent)"

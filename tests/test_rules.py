@@ -126,7 +126,7 @@ def test_email_only_trailers_are_checked_in_source_comments_and_documentation():
 
 @pytest.mark.parametrize(
     "trailer",
-    ["Co-authored-by: GPT-5", "Reviewed-by: Gemini 2", "Co-authored-by: Claude Code Agent",
+    ["Co-authored-by: GPT-5", "Reviewed-by: Anthropic Claude", "Reviewed-by: Gemini 2", "Co-authored-by: Claude Code Agent",
      "Tested-by: Claude", "Suggested-by: Claude", "Acked-by: Claude", "Co-authored-by: The ChatGPT Tool",
      "Reviewed-by: Research LLM Team"],
 )
