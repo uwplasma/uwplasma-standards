@@ -292,7 +292,7 @@ def test_documented_deck_command_outside_examples(repo, capsys):
     (repo / "cases/input.toml").write_text("steps = 4\n")
     (repo / "pyproject.toml").write_text('[project.scripts]\nsolve = "pkg.cli:run"\n')
     (repo / "README.md").write_text("Run the case.\n\n```sh\nsolve --input ./cases/input.toml\n```\n")
-    (repo / "examples/paired.py").write_text("print('Input: cases/input.toml')\n")
+    (repo / "examples/paired.py").write_text("print('Input: ../cases/input.toml')\n")
     (repo / "examples/missing.py").write_text("print('Starting')\n")
     git(repo, "add", ".")
     git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Document the solve command")

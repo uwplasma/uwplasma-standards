@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -141,7 +142,7 @@ def example_decks(repo, entries):
             for _, data in blobs(repo, entries, readmes):
                 for arguments in invocation.findall(data.decode(errors="replace")):
                     tokens = re.findall(r"[\w./-]+\.toml\b", arguments.partition("#")[0])
-                    decks.update(str(PurePosixPath(token)) for token in tokens if str(PurePosixPath(token)) in tomls)
+                    decks.update(tomls.intersection(map(posixpath.normpath, tokens)))
     return decks
 
 
@@ -221,8 +222,8 @@ def scan(args):
         path = PurePosixPath(name)
         if (decks and name in selected and path.suffix == ".py" and "examples" in path.parts[:-1]
                 and not path.name.startswith("_") and str(path.with_suffix(".toml")) not in decks
-                and not any(str(PurePosixPath(os.fsdecode(token))) in decks or str(path.parent / os.fsdecode(token)) in decks
-                            for token in re.findall(rb"[\w./-]+\.toml\b", data))):
+                and not any(posixpath.normpath(ref) in decks or posixpath.normpath(path.parent / ref) in decks
+                            for ref in map(os.fsdecode, re.findall(rb"[\w./-]+\.toml\b", data)))):
             yield name, 1, "PAIR", "Provide a matching TOML deck or name the deck in the example"
         if name in selected:
             for code, line, msg in check_file(name, data):
