@@ -412,3 +412,85 @@ def test_hosted_runner_path_is_public_but_real_home_directories_are_private():
 
     assert locations(check_file("tests/test_paths.py", data)) == [("private-path", 3), ("private-path", 4), ("private-path", 5)]
     assert check_prose("Runs in /home/" "runner/work.\n", kind="comment") == []
+
+
+@pytest.mark.parametrize(
+    ("setup", "late"),
+    [
+        ("SURFACES = np.linspace(0.1, 1.0, 4)", True),
+        ("SURFACES = np.linspace(0.1, load_radius(), 4)", False),
+        ("MODES = np.array([[1, 0], [1, 1]])", True),
+        ("MODES = np.array(read_modes())", False),
+        ("ANGLES = jnp.arange(0, 2 * np.pi, 0.1)", True),
+        ("ANGLES = jnp.cumsum(jnp.ones(4))", False),
+        ("WEIGHTS = np.full(3, 0.5) + np.zeros(3) * np.ones(3)", True),
+        ("WEIGHTS = np.random.default_rng(0).random(3)", False),
+        ("GRID = dict(ns=11, mpol=NFP + 1, labels=list(range(3)))", True),
+        ("GRID = dict(ns=11, boundary=Boundary())", False),
+        ('GRID = dict(ns=-NFP, first=(NFP, 3)[0], modes={1, 2}, axes={"r": 1})', True),
+        ("GRID = dict(first=solve(NFP)[0])", False),
+        ("SHELLS = tuple([0.1, 0.5, 0.9][1:NFP])", True),
+        ("SHELLS = tuple(load()[1:])", False),
+        ("OUTPUT = Path.cwd()", True),
+        ("OUTPUT = Path.home()", False),
+        ('OUTPUT = os.path.join(os.path.dirname(__file__), "out")', True),
+        ('OUTPUT = os.path.join(os.listdir(".")[0], "out")', False),
+        ("START = time.perf_counter()", True),
+        ("START = time.sleep(1)", False),
+        ('plt.rcParams.update({"font.size": 18})', True),
+        ("plt.rcParams.update(load_style())", False),
+        ("OUTPUT = Path(__file__)", True),
+        ("OUTPUT = Path(__file__).read_text()", False),
+        ('OUTPUT = (Path(__file__).parent / "out").resolve().with_suffix(".h5")', True),
+        ('OUTPUT = Path(locate()).with_suffix(".h5")', False),
+        ('os.environ["XLA_FLAGS"] = str(NFP)', True),
+        ('os.environ["XLA_FLAGS"] = threads()', False),
+        ('os.environ.setdefault("JAX_ENABLE_X64", "1")', True),
+        ('os.environ.setdefault("JAX_ENABLE_X64", flag())', False),
+        ('matplotlib.use("Agg")', True),
+        ("matplotlib.use(choose_backend())", False),
+        ('jax.config.update("jax_enable_x64", True)', True),
+        ("jax.config.update(*options())", False),
+        ('print(f"Example with NFP = {NFP}")', True),
+        ('print(f"Initial value = {solve(NFP)}")', False),
+        ("try:\n    import optax\nexcept ImportError:\n    optax = None", True),
+        ("try:\n    import optax\nexcept ImportError:\n    optax = install()", False),
+        ('try:\n    import optax\nexcept ImportError:\n    raise SystemExit("pip install optax")', True),
+        ("try:\n    run = solve(NFP)\nexcept ImportError:\n    pass", False),
+    ],
+)
+def test_late_parameter_skips_setup_but_not_run_steps(setup, late):
+    data = f'''import os
+import time
+import matplotlib.pyplot as plt
+import jax
+import jax.numpy as jnp
+import matplotlib
+import numpy as np
+from pathlib import Path
+NFP = 2
+{setup}
+ASPECT = 6.0
+'''.encode()
+    found = locations(check_file("examples/driver.py", data))
+    assert (("example-late-parameter", data.decode().count("\n")) in found) is not late
+
+
+def test_late_parameter_flags_parameters_after_object_construction_or_solve():
+    data = b'''import numpy as np
+import vmex as vj
+SURFACES = np.linspace(0.1, 1.0, 4)
+INPUT = "input.QA"
+GC_BUDGET = FastIonBudget()
+PARAMETER_STEP = 0.02
+inp = vj.VmecInput.from_file(INPUT)
+DISTANCE = 0.25
+print("Solved")
+INK2 = "#52514e"
+'''
+
+    assert locations(check_file("examples/driver.py", data)) == [
+        ("example-late-parameter", 6),
+        ("example-late-parameter", 8),
+        ("example-late-parameter", 10),
+    ]

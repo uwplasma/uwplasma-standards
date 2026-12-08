@@ -387,15 +387,29 @@ def _is_example_step(node: ast.stmt) -> bool:
     return isinstance(node, (ast.Expr, ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call)
 
 
+_ARRAY_BUILDERS = {"array", "asarray", "linspace", "arange", "logspace", "geomspace", "zeros", "ones", "full", "eye"}
+_PURE_CALLS = {
+    *(f"{module}.{name}" for module in ("numpy", "jax.numpy") for name in _ARRAY_BUILDERS),
+    "dict", "list", "tuple", "set", "frozenset", "range", "float", "int", "str", "bool", "complex",
+    "pathlib.Path", "pathlib.Path.cwd", "tempfile.gettempdir", "os.getenv", "os.environ.get",
+    "os.path.join", "os.path.dirname", "os.path.abspath", "time.time", "time.perf_counter", "time.monotonic",
+}
+_PATH_ATTRIBUTES = {"parent", "name", "stem", "suffix"}
+_PATH_METHODS = {"with_name", "with_suffix", "joinpath", "resolve", "absolute"}
+_CONFIG_CALLS = {
+    "matplotlib.use", "matplotlib.rcParams.update", "matplotlib.pyplot.rcParams.update",
+    "jax.config.update", "os.environ.setdefault",
+}
+_CONSTANT_MODULES = {"math", "numpy", "jax.numpy"}
+
+
 def _late_parameters(tree: ast.Module, aliases: dict[str, tuple[str, int]]) -> list[Finding]:
     findings = []
     assigned = set()
     started = False
     for node in tree.body:
-        if _is_example_step(node) and not started:
-            value = getattr(node, "value", None)
-            setup_calls = {"pathlib.Path", "os.getenv", "os.environ.get"}
-            started = not isinstance(value, ast.Call) or _dotted_name(value.func, aliases) not in setup_calls
+        if not started and _is_example_step(node):
+            started = not _is_setup(node, aliases, assigned)
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -411,6 +425,64 @@ def _late_parameters(tree: ast.Module, aliases: dict[str, tuple[str, int]]) -> l
                 findings.append(("example-late-parameter", node.lineno, f"Move the {name!r} parameter before the run steps."))
             assigned.add(name)
     return findings
+
+
+def _is_setup(node: ast.stmt, aliases: dict[str, tuple[str, int]], parameters: set[str]) -> bool:
+    if isinstance(node, ast.Try):
+        handlers = [statement for handler in node.handlers for statement in handler.body]
+        return all(isinstance(statement, (ast.Import, ast.ImportFrom)) for statement in node.body) and all(
+            isinstance(statement, (ast.Import, ast.ImportFrom, ast.Pass, ast.Raise))
+            or isinstance(statement, ast.Assign) and _is_pure(statement.value, aliases, parameters)
+            for statement in handlers + node.orelse + node.finalbody
+        )
+    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+        name = _dotted_name(node.value.func, aliases)
+        arguments = [*node.value.args, *(keyword.value for keyword in node.value.keywords)]
+        return name in _CONFIG_CALLS | {"print", "builtins.print"} and all(
+            _is_pure(argument, aliases, parameters) for argument in arguments
+        )
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return all(
+            isinstance(target, ast.Name)
+            or isinstance(target, ast.Subscript) and _dotted_name(target.value, aliases) == "os.environ"
+            for target in targets
+        ) and _is_pure(node.value, aliases, parameters)
+    return False
+
+
+def _is_pure(node: ast.AST | None, aliases: dict[str, tuple[str, int]], parameters: set[str]) -> bool:
+    def pure(child: ast.AST | None) -> bool:
+        return _is_pure(child, aliases, parameters)
+
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in parameters or node.id == "__file__"
+    if isinstance(node, ast.Attribute):
+        return _dotted_name(node.value, aliases) in _CONSTANT_MODULES or (
+            node.attr in _PATH_ATTRIBUTES and pure(node.value)
+        )
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all(map(pure, node.elts))
+    if isinstance(node, ast.Dict):
+        return all(map(pure, [*node.keys, *node.values]))
+    if isinstance(node, ast.BinOp):
+        return pure(node.left) and pure(node.right)
+    if isinstance(node, ast.UnaryOp):
+        return pure(node.operand)
+    if isinstance(node, ast.JoinedStr):
+        return all(pure(part.value) if isinstance(part, ast.FormattedValue) else True for part in node.values)
+    if isinstance(node, ast.Subscript):
+        return pure(node.value) and pure(node.slice)
+    if isinstance(node, ast.Slice):
+        return all(part is None or pure(part) for part in (node.lower, node.upper, node.step))
+    if isinstance(node, ast.Call):
+        arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+        function = node.func
+        path_method = isinstance(function, ast.Attribute) and function.attr in _PATH_METHODS and pure(function.value)
+        return (path_method or _dotted_name(function, aliases) in _PURE_CALLS) and all(map(pure, arguments))
+    return False
 
 
 def _dotted_name(node: ast.AST, aliases: dict[str, tuple[str, int]]) -> str:
