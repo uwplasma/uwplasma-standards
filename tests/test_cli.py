@@ -299,3 +299,16 @@ def test_documented_deck_command_outside_examples(repo, capsys):
     assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
     assert [(r["path"], r["code"]) for r in json.loads(capsys.readouterr().out)] == [
         ("examples/missing.py", "PAIR")]
+
+
+def test_test_modules_under_examples_need_no_deck(repo, capsys):
+    (repo / "examples").mkdir()
+    (repo / "examples/reference.toml").write_text("steps = 2")
+    (repo / "examples/run.py").write_text("print('running')\n")
+    (repo / "tests/integration/examples").mkdir(parents=True)
+    (repo / "tests/integration/examples/test_run.py").write_text("def test_run():\n    assert True\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add example and test")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
+    pairs = [r["path"] for r in json.loads(capsys.readouterr().out) if r["code"] == "PAIR"]
+    assert pairs == ["examples/run.py"]

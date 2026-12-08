@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree.ElementTree import ParseError
 
 from .evidence import coverage_result, review_result
-from .rules import SOURCE_SUFFIXES, check_file, check_prose
+from .rules import SOURCE_SUFFIXES, check_file, check_prose, is_example_path
 
 
 def git(repo, *args):
@@ -125,7 +125,7 @@ def example_decks(repo, entries):
     decks = set()
     for name in tomls:
         path = PurePosixPath(name)
-        if "examples" not in path.parts[:-1]:
+        if not is_example_path(path):
             continue
         if path.name == "settings.toml" and str(path.with_name("_settings.py")) in entries:
             continue
@@ -214,13 +214,13 @@ def scan(args):
             for code, line, msg in check_file(name, b""):
                 yield name, line, code, msg
     decks = example_decks(repo, entries) if any(
-        n.endswith(".py") and "examples" in PurePosixPath(n).parts[:-1] for n in selected
+        n.endswith(".py") and is_example_path(PurePosixPath(n)) for n in selected
     ) else set()
     # Context outside the diff can supply a reference to a changed fixture.
     context = {n for n in files if PurePosixPath(n).suffix.lower() in TEXT} if candidates else set()
     for name, data in blobs(repo, entries, sorted(context.union(to_read))):
         path = PurePosixPath(name)
-        if (decks and name in selected and path.suffix == ".py" and "examples" in path.parts[:-1]
+        if (decks and name in selected and path.suffix == ".py" and is_example_path(path)
                 and not path.name.startswith("_") and str(path.with_suffix(".toml")) not in decks
                 and not any(posixpath.normpath(ref) in decks or posixpath.normpath(path.parent / ref) in decks
                             for ref in map(os.fsdecode, re.findall(rb"[\w./-]+\.toml\b", data)))):

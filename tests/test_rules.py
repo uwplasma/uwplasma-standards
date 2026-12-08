@@ -372,3 +372,43 @@ status = "done"
 '''
 
     assert locations(check_file("examples/driver.py", data)) == [("example-late-parameter", 6)]
+
+
+@pytest.mark.parametrize("key", ["AI", "ai", "AI(0:5)", "  AI (0:10) "])
+def test_namelist_assignment_key_is_not_a_reference(key):
+    data = f"&INDATA\n  {key} = 0.9 -0.65\n/\n".encode()
+
+    assert check_file("examples/vmec/input.circular_tokamak", data) == []
+
+
+def test_namelist_exemption_is_limited_to_assignment_keys_in_namelist_files():
+    namelist = b"&INDATA\n  AI = 0.9\n  ! drafted with AI help\n  note = AI\n/\n"
+    assert locations(check_file("input.case", namelist)) == [("ai-reference", 3), ("ai-reference", 4)]
+    assert locations(check_file("input.case", b"AI = 0.9\nAI is used here.\n")) == [
+        ("ai-reference", 1), ("ai-reference", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["tests/integration/examples/test_run.py", "tests/examples/helper.py", "pkg/examples/test_run.py",
+     "pkg/examples/conftest.py"],
+)
+def test_test_modules_under_examples_are_not_examples(path):
+    data = b"result = run_solver()\nif __name__ == '__main__':\n    main()\n"
+
+    assert check_file(path, data) == []
+    assert locations(check_file("examples/run.py", data)) != []
+
+
+def test_hosted_runner_path_is_public_but_real_home_directories_are_private():
+    data = (
+        b'ok = "/home/' b'runner/work/repo"\n'
+        b'ok_bare = "/home/' b'runner"\n'
+        b'bad = "/home/' b'runner2/data"\n'
+        b'bad_user = "/home/' b'human/run"\n'
+        b'bad_mac = "/Users/' b'human/run"\n'
+    )
+
+    assert locations(check_file("tests/test_paths.py", data)) == [("private-path", 3), ("private-path", 4), ("private-path", 5)]
+    assert check_prose("Runs in /home/" "runner/work.\n", kind="comment") == []

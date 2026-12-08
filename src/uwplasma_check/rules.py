@@ -63,10 +63,13 @@ _HUMAN_TRAILER = re.compile(
 )
 _AMBIGUOUS_NAMES = {"claude", "cline", "devin"}
 _PRIVATE_PATH = re.compile(
-    r"(?<![\w/:])(?:/(?:Users|home|scratch|data2|pscratch|private/tmp|private/var/folders)/[\w.-]+|"
+    r"(?<![\w/:])(?:/(?:Users|scratch|data2|pscratch|private/tmp|private/var/folders)/[\w.-]+|"
+    r"/home(?!/runner(?![\w.-]))/[\w.-]+|"
     r"[A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+[\w.-]+)",
     re.IGNORECASE,
 )
+_NAMELIST_GROUP = re.compile(r"^[ \t]*&\w+", re.MULTILINE)
+_NAMELIST_AI_KEY = re.compile(r"^[ \t]*ai[ \t]*(?:\([^)\n]*\))?[ \t]*=", re.IGNORECASE)
 _FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 _SECOND_HEADING = re.compile(r"^[ ]{0,3}##[ \t]+(.+?)[ \t]*$")
@@ -194,6 +197,12 @@ def _path_finding(number: int) -> Finding:
     return "private-path", number, "Use a repository-relative path or a portable placeholder."
 
 
+def is_example_path(path: PurePosixPath) -> bool:
+    """Return whether a path is a user example; test modules are never examples."""
+    is_test = path.parts[0] == "tests" or path.name == "conftest.py" or path.name.startswith("test_")
+    return "examples" in path.parts[:-1] and not is_test
+
+
 def check_file(path: str, data: bytes) -> list[Finding]:
     """Check one repository-relative Git path and its tracked bytes."""
     file = PurePosixPath(path)
@@ -210,7 +219,7 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     ):
         return [("generated-artifact", 1, "Keep generated files out of the tracked files.")]
 
-    is_example = "examples" in file.parts[:-1]
+    is_example = is_example_path(file)
     if suffix in {".md", ".markdown", ".rst"}:
         return check_prose(data.decode("utf-8", errors="replace"), kind="markdown")
     findings = []
@@ -253,7 +262,7 @@ def check_file(path: str, data: bytes) -> list[Finding]:
 def _text_references(text: str, suffix: str) -> list[Finding]:
     comments = _SOURCE_COMMENTS.get(suffix)
     if comments is None:
-        return _reference_lines(text, 1)
+        return _reference_lines(text, 1, namelist=_NAMELIST_GROUP.search(text) is not None)
 
     findings = []
     offset, number = 0, 1
@@ -265,9 +274,13 @@ def _text_references(text: str, suffix: str) -> list[Finding]:
     return findings
 
 
-def _reference_lines(text: str, start: int, *, strip_comment: bool = False) -> list[Finding]:
+def _reference_lines(
+    text: str, start: int, *, strip_comment: bool = False, namelist: bool = False
+) -> list[Finding]:
     findings = []
     for number, line in enumerate(text.splitlines(), start):
+        if namelist and _NAMELIST_AI_KEY.match(line):
+            continue
         if strip_comment:
             line = line.lstrip("#/* !\t")
         finding = _reference_finding(number, line)
