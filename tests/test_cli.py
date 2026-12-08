@@ -150,7 +150,7 @@ def test_commit_identity(repo, capsys):
     assert main([str(repo), "--base", "HEAD~1"]) == 0
 
 
-def test_media_provenance_and_explicit_example_deck(repo, capsys):
+def test_stray_media_and_explicit_example_deck(repo, capsys):
     (repo / "image.webp").write_bytes(b"")
     (repo / "examples").mkdir()
     (repo / "examples" / "case.py").write_text("print('Run with settings.toml')\n")
@@ -160,6 +160,54 @@ def test_media_provenance_and_explicit_example_deck(repo, capsys):
     assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
     rows = json.loads(capsys.readouterr().out)
     assert [(r["path"], r["code"]) for r in rows] == [("image.webp", "MEDIA")]
+    assert "refer to it from code, docs or configuration, or remove it" in rows[0]["message"]
+
+
+def test_assets_count_as_used_without_provenance(repo, capsys):
+    files = {
+        "README.md": "![Overview](docs/overview.png)\n",
+        "docs/conf.py": 'html_logo = "_static/logo.png"\nhtml_favicon = "_static/icon.webp"\n',
+        "docs/style.css": "body { background: url(_static/texture.webp); }\n",
+        "MANIFEST.in": "include assets/manifest.csv\n",
+        "pyproject.toml": '[tool.setuptools.package-data]\npkg = ["geom/*.npz"]\n',
+        "src/pkg/tables.py": 'STEM = "coulomb"\n\ndef load(n):\n    return f"{STEM}_{n}.npy"\n',
+        "src/pkg/sample.py": 'def load(name):\n    return f"{name}.json"\n\nload("W7X")\n',
+        "tests/test_load.py": 'assert "fixtures/case.h5"\n',
+        "docs/overview.png": "", "docs/_static/logo.png": "", "docs/_static/icon.webp": "",
+        "docs/_static/texture.webp": "", "assets/manifest.csv": "", "pkg/geom/LHD.npz": "",
+        "src/pkg/data/coulomb.npy": "", "src/pkg/data/coulomb_18.npy": "",
+        "src/pkg/data/W7X.json": "", "tests/fixtures/case.h5": "",
+    }
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add used assets")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_loose_patterns_and_loaders_do_not_count_as_use(repo, capsys):
+    files = {
+        "notes.md": "Outputs are written as *.npz files. Compare aradial scan.h5 with scan.h5.\n",
+        "src/pkg/data/index.json": '["data/*.json"]\n', "data/radial scan.h5": "",
+        "scripts/plot.py": 'NAME = "coulomb"\nprint(f"{NAME}.npy")\n',
+        "src/pkg/tables.py": 'STEM = "coulomb"\nprint(STEM + ".npy")\nW = "wide"\nprint(f"{W}.npy")\n',
+        "src/pkg/data/coulomb.npz": "", "src/pkg/data/coulombx.npy": "", "src/pkg/data/run.npz": "",
+        "src/pkg/data/widening.npy": "", "other/data/coulomb.npy": "",
+    }
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add stray assets")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
+    assert {row["path"] for row in json.loads(capsys.readouterr().out)} == {
+        "src/pkg/data/coulomb.npz", "src/pkg/data/coulombx.npy", "src/pkg/data/run.npz",
+        "src/pkg/data/widening.npy", "other/data/coulomb.npy", "src/pkg/data/index.json", "data/radial scan.h5",
+    }
 
 
 def test_source_bytes_and_size_budget(repo, capsys):

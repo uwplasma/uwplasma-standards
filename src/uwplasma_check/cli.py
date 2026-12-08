@@ -64,9 +64,9 @@ BINARY_SUFFIXES = MEDIA | {
     ".npz", ".npy", ".nc", ".netcdf", ".h5", ".hdf5", ".ttf", ".woff", ".woff2",
     ".mp4", ".mov", ".so", ".dylib", ".dll", ".pyc",
 }
-PROVENANCE_TEXT = {".md", ".markdown", ".rst", ".txt", ".tex", ".html", ".htm", ".adoc", ".org"}
-TEXT = SOURCE_SUFFIXES | PROVENANCE_TEXT | {
-    ".in", ".input", ".nml", ".f95", ".m", ".r", ".js", ".jsx", ".ts", ".tsx", ".xml",
+DOCUMENTS = {".md", ".markdown", ".rst", ".txt", ".tex", ".html", ".htm", ".adoc", ".org"}
+TEXT = SOURCE_SUFFIXES | DOCUMENTS | {
+    ".in", ".input", ".nml", ".f95", ".m", ".r", ".js", ".jsx", ".ts", ".tsx", ".xml", ".css",
 }
 JSON_CONFIG_NAMES = {
     "package.json", "package-lock.json", "composer.json", "deno.json", "tsconfig.json",
@@ -86,7 +86,32 @@ REFERENCE = re.compile(
     + rb")(?![\w\x80-\xff+-]|\.[\w\x80-\xff])",
     re.I,
 )
-PROVENANCE = re.compile(rb"source|provenance|generat|reproduc|benchmark", re.I)
+# A glob such as data/*.npz in package data, MANIFEST.in or docs. It needs a
+# directory or a literal name prefix, so a bare *.npz does not match every file.
+PATTERN = re.compile(
+    rb"(?<![\w./*?-])((?:[\w.-]+/)*[\w.*?-]*[*?][\w.*?-]*\.(?:"
+    + b"|".join(os.fsencode(suffix[1:]) for suffix in sorted(DATA | MEDIA))
+    + rb"))(?![\w-])",
+    re.I,
+)
+STRING = re.compile(rb"[\"']([\w.-]{3,})[\"']")
+STEM_BREAK = re.compile(r"[_-]")
+
+
+def package_of(path):
+    parts = path.parts[1:] if path.parts[0] == "src" else path.parts
+    return parts[0] if len(parts) > 1 else None
+
+
+def loader_prefix(path, literals, data):
+    # A loader builds the name from a fixed stem, as in f"{STEM}{suffix}.npz".
+    # Count it when a Python file in the same package formats a name into that
+    # file type and holds the stem, or the stem up to a _ or -, as a string.
+    if not re.search(rb"(?:\}|%s)" + re.escape(os.fsencode(path.suffix)) + rb"[\"']", data):
+        return False
+    stem = path.name[:-len(path.suffix)]
+    ends = [match.start() for match in STEM_BREAK.finditer(stem)] + [len(stem)]
+    return any(stem[:end] in literals for end in ends)
 
 
 def reference_index(by_basename):
@@ -103,7 +128,27 @@ def reference_index(by_basename):
 
 
 def referenced_assets(name, data, assets, references):
-    is_document = PurePosixPath(name).suffix.lower() in PROVENANCE_TEXT
+    yield from literal_uses(name, data, assets, references)
+    patterns = [os.fsdecode(m[1]) for m in PATTERN.finditer(data)]
+    patterns = [p for p in patterns if "/" in p or p[0] not in "*?"]
+    source = PurePosixPath(name)
+    literals = package = None
+    if source.suffix == ".py":
+        package = package_of(source)
+        if package:
+            literals = {os.fsdecode(m[1]) for m in STRING.finditer(data)}
+    if not patterns and not literals:
+        return
+    for path in list(assets):
+        asset = PurePosixPath(path)
+        if path == name:
+            continue
+        if any(asset.match(pattern) for pattern in patterns) or (
+                literals and package_of(asset) == package and loader_prefix(asset, literals, data)):
+            yield path
+
+
+def literal_uses(name, data, assets, references):
     for match in REFERENCE.finditer(data):
         for basename, paths in references.get(match[0], ()):
             end = match.end()
@@ -114,8 +159,7 @@ def referenced_assets(name, data, assets, references):
                 continue
             for path in paths:
                 if path != name and path in assets and (len(paths) == 1 or os.fsencode(path) in data):
-                    if assets[path] in DATA or (is_document and PROVENANCE.search(data)):
-                        yield path
+                    yield path
             break
 
 
@@ -229,12 +273,12 @@ def scan(args):
             for code, line, msg in check_file(name, data):
                 yield name, line, code, msg
         if candidates:
-            for asset in referenced_assets(name, data, candidates, references):
+            for asset in set(referenced_assets(name, data, candidates, references)):
                 del candidates[asset]
     for name, suffix in candidates.items():
         yield name, 1, "MEDIA" if suffix in MEDIA else "DATA", (
-            "Document image source or generation command" if suffix in MEDIA else
-            "No literal tracked reference found for this data file")
+            "No tracked file uses this " + ("image" if suffix in MEDIA else "data file")
+            + "; refer to it from code, docs or configuration, or remove it")
 
 
 def main(argv=None):
