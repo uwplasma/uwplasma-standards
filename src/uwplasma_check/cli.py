@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree.ElementTree import ParseError
 
 from .evidence import coverage_result, review_result
+from .readme import compare, is_readme, review_section
 from .rules import SOURCE_SUFFIXES, check_file, check_prose, is_example_path
 
 
@@ -328,6 +329,8 @@ def scan(args):
         if path:
             for code, line, msg in rules(path):
                 yield path.name, line, code, msg
+    if start:
+        yield from readme_findings(repo, start, head, entries, changed, args.pr_body)
     for path in args.comment:
         for code, line, msg in check_prose(path.read_text(encoding="utf-8"), kind="comment"):
             yield path.name, line, code, msg
@@ -382,6 +385,30 @@ def scan(args):
         yield name, 1, "MEDIA" if suffix in MEDIA else "DATA", (
             "No tracked file uses this " + ("image" if suffix in MEDIA else "data file")
             + "; refer to it from code, docs or configuration, or remove it")
+
+
+def readme_findings(repo, start, head, entries, changed, pr_body):
+    # A README keeps its figures, movies, sections and linked files unless the
+    # change replaces them or the PR body names them under What to review.
+    before = snapshot(repo, start)
+    readmes = sorted(name for name in before if is_readme(name))
+    if not readmes or not any(is_readme(name) or name not in entries for name in changed):
+        return
+    renames = {}
+    status = iter(os.fsdecode(git(repo, "diff", "-M", "--name-status", "-z", start, head)).split("\0"))
+    for code in status:
+        path = next(status, "")
+        if code.startswith(("R", "C")):
+            renames[path] = next(status)
+    review = review_section(pr_body.read_text(encoding="utf-8")) if pr_body else ""
+    for name, data in blobs(repo, before, readmes):
+        folder = PurePosixPath(name).parent
+        after = name if name in entries else next(
+            (other for other in sorted(entries) if is_readme(other) and PurePosixPath(other).parent == folder), None)
+        text = b"".join(data for _, data in blobs(repo, entries, [after])) if after else b""
+        for line, message in compare(name, data.decode(errors="replace"), text.decode(errors="replace"),
+                                     before.keys(), entries.keys(), renames, review):
+            yield name, line, "README", message
 
 
 def main(argv=None):

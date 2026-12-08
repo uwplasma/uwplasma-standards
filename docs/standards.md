@@ -32,6 +32,8 @@ Keep CI fast by using the smallest cases that exercise the relevant invariants a
 - Keep `def main`, a `__main__` guard, `argparse`, `sys.argv`, and `flush=True` out of example scripts. Put shared implementation in the library if an example would otherwise grow its own infrastructure.
 - Make documented runs quiet for beginners. Routine execution must emit zero `RuntimeWarning` or `UserWarning` messages, including warning tracebacks. Check normal example and CLI commands with their default inputs. Fix the warning source or handle a specifically understood condition where it occurs. Preserve actionable errors.
 - Commit intentional documentation figures as compressed WebP or PNG. Every tracked image and data file is used by the docs, code, tests or build configuration; remove the rest. Confirm that compression preserves readability at the displayed size.
+- Write each README for users and make it visual. Open with a top visual, give an install line, and follow with a first example to paste. Show evidence as figures or movies, compressed as WebP, PNG or MP4, and keep the text concise. No README figure, movie or section is removed without the maintainer's review and an independent evaluation. Replace or add instead. With a base revision the checker reports each README figure, movie, level-two or level-three heading, and linked file that the change takes away. A new figure or movie in the same section counts as a replacement. A removal passes once the PR body names the item under `What to review`.
+- Tracked files describe the present state. Leave out history, PR and issue numbers used as history, changelog files, and provenance notes added only to satisfy a check.
 - Keep `.ipynb` files and stray datasets, benchmark outputs, logs, checkpoints, and plot dumps out of version control. Check the tracked diff and untracked files after running examples or benchmarks.
 
 ## Commits and pull requests
@@ -49,7 +51,13 @@ Use exactly these six level-two Markdown headings in the PR body, in order.
 
 Use specific, attribution-neutral human prose in tracked text and public communications, including commit messages, PRs, issues, and comments. Discuss the work, its behavior, and its evidence. Omit credit lines about how the text was produced, repetitive stock summaries, em dashes, emojis, and leaked absolute machine paths. Preserve genuine human authorship. Pass body text via `--body-file` when creating or editing a PR or issue.
 
+Write public text the way a colleague talks: short, plain and conversational, in the first person, with everyday words. See `skills/plain-prose/SKILL.md`.
+
 Keep these words and phrases out of public prose, including their inflections where applicable. `delve`, `leverage`, `utilize`, `robust`, `cutting-edge`, `seamless`, `powerful`, `comprehensive`, `it's worth noting`, `in order to`, `state-of-the-art`, `best-in-class`, `production-ready`, `flagship`, `headline`, `first-class`, `demonstrably`, `pivotal`, `ecosystem`, `landscape`, `streamline`, `holistic`, `synergy`, `moreover`, `furthermore`, and `additionally`. Omit exclamation marks, stock contrast constructions such as `not just X, it’s Y`, and gerund tails such as `ensuring` and `highlighting`. Review commit messages and public documentation for the same prose and attribution requirements.
+
+Fix the root cause. Leave tests unskipped, keep tolerances as tight as the method supports, and put a fix for an upstream bug upstream instead of working around it downstream.
+
+Each repository uses one merge method. Use the repository's method. Retarget stacked pull requests to the new base before deleting a parent branch.
 
 Require explicit owner approval in the prompt before running `gh pr merge`, tagging a release, deleting repository data, or editing another contributor's PR description. Repository access, a passing check, and a review approval each leave this prompt requirement in effect.
 
