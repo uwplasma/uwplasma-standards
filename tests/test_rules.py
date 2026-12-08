@@ -500,3 +500,15 @@ INK2 = "#52514e"
         ("example-late-parameter", 8),
         ("example-late-parameter", 10),
     ]
+
+
+def test_skill_sources_file_cites_titles_and_links():
+    data = (
+        "| [Signs of AI writing](https://example.org/Signs_of_AI_writing) | MIT |\n"
+        "1. **conorbronsdon/avoid-ai-writing.** Tiered thresholds.\n"
+        "See https://example.org/ai-policy for details.\n"
+        "Written with an AI tool — robust.\n"
+    ).encode()
+    assert [code for code, _, _ in check_file("skills/plain-prose/SOURCES.md", data)] == [
+        "ai-reference", "em-dash", "prose-term"]
+    assert len(check_file("docs/SOURCES.md", data)) > 3

@@ -105,9 +105,12 @@ _EXAMPLE_PARAMETERS = {
 }
 
 
+_CITATION = re.compile(r"\[[^\]]*\]\([^)\s]*\)|\*\*[^*]+\*\*|https?://\S+")
+
+
 def check_prose(text: str, *, kind: str) -> list[Finding]:
     """Check documentation, PR bodies, comments or commits with 1-based lines."""
-    if kind not in {"markdown", "pr", "comment", "commit"}:
+    if kind not in {"markdown", "bibliography", "pr", "comment", "commit"}:
         raise ValueError(f"unknown prose kind {kind!r}")
 
     findings: list[Finding] = []
@@ -116,6 +119,9 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
     fence = ""
     in_comment = False
     for number, line in enumerate(text.splitlines(), 1):
+        if kind == "bibliography":
+            # A credits file cites sources by their own titles and URLs.
+            line = _CITATION.sub("", line)
         finding = _reference_finding(number, line)
         if finding:
             findings.append(finding)
@@ -221,7 +227,9 @@ def check_file(path: str, data: bytes) -> list[Finding]:
 
     is_example = is_example_path(file)
     if suffix in {".md", ".markdown", ".rst"}:
-        return check_prose(data.decode("utf-8", errors="replace"), kind="markdown")
+        # SOURCES.md in a skill is its bibliography: linked and bold titles are citations.
+        kind = "bibliography" if file.name == "SOURCES.md" and "skills" in file.parts[:-1] else "markdown"
+        return check_prose(data.decode("utf-8", errors="replace"), kind=kind)
     findings = []
     has_reference = b"\0" not in data and REFERENCE_CANDIDATE.search(data) is not None
     if has_reference and suffix != ".py":
