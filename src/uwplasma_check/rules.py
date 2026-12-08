@@ -216,6 +216,92 @@ def _reference_finding(number: int, line: str) -> Finding | None:
     return None
 
 
+_WORKFLOW_PATH = re.compile(r"\.github/workflows/[^/]+\.ya?ml", re.IGNORECASE)
+_RUN_KEY = re.compile(r"^(?P<indent>\s*)(?:-\s+)?run:(?P<rest>.*)$")
+_ASSIGNMENT = re.compile(r"^\s*(?:(?:export|local|readonly)\s+)?(?P<name>[A-Za-z_]\w*)=(?P<value>.+)$")
+_SEARCH_COMMANDS = {"grep", "egrep", "fgrep", "rg"}
+_READS_COMMITS = re.compile(r"\bgit\s+(?:log|show|rev-list|cat-file|interpret-trailers)\b")
+_FAILS_JOB = re.compile(r"\bexit\s+[1-9]|::error")
+
+
+_WORD = re.compile(r"(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.|[^\s'\"\\])+")
+
+
+def _tokens(line: str) -> list[str]:
+    """Split a shell line into words, keeping each word's quotes."""
+    return _WORD.findall(line) if not _WORD.sub("", line).strip() else line.split()
+
+
+def _search_patterns(line: str) -> list[str]:
+    """Return the pattern arguments of grep, egrep, fgrep, rg and git log --grep on one shell line."""
+    patterns, tokens, command = [], _tokens(line), False
+    for index, token in enumerate(tokens):
+        if token.startswith("--grep=") or token.startswith("--regexp="):
+            patterns.append(token.partition("=")[2])
+        elif token in {"--grep", "-e", "--regexp"} and index + 1 < len(tokens):
+            patterns.append(tokens[index + 1])
+        elif command and not token.startswith("-") and (index == 0 or tokens[index - 1] not in {"-e", "--regexp"}):
+            patterns.append(token)
+            command = False
+        elif token in _SEARCH_COMMANDS:
+            command = True
+        elif token in {"|", "||", "&&", ";"}:
+            command = False
+    return patterns
+
+
+def _run_blocks(lines: list[str]) -> list[range]:
+    """Return the line ranges (0-based) of each workflow `run:` script."""
+    blocks = []
+    for start, line in enumerate(lines):
+        key = _RUN_KEY.match(line)
+        if not key:
+            continue
+        end = start + 1
+        if key["rest"].strip()[:1] in {"|", ">"}:
+            while end < len(lines) and (not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > len(key["indent"])):
+                end += 1
+            blocks.append(range(start + 1, end))
+        else:
+            blocks.append(range(start, end))
+    return blocks
+
+
+def _deny_pattern_lines(text: str) -> set[int]:
+    """Return the 1-based lines that hold the pattern of a commit-message guard.
+
+    A guard that forbids a term has to name it. A `run:` script is a guard when it reads
+    commit messages (git log, show, rev-list, cat-file), matches them with grep, egrep, fgrep, rg
+    or `git log --grep`, and fails the job (exit with a nonzero status or an ::error:: annotation).
+    The pattern is either the matching command's own pattern argument or the shell variable
+    that command expands as its pattern. Only the line carrying the pattern is exempt, and
+    only if nothing else on it names a tool.
+    """
+    lines = text.splitlines()
+    exempt = set()
+    for block in _run_blocks(lines):
+        script = "\n".join(lines[number] for number in block)
+        if not (_READS_COMMITS.search(script) and _FAILS_JOB.search(script)):
+            continue
+        used = [pattern for number in block for pattern in _search_patterns(lines[number])]
+        for number in block:
+            line = lines[number]
+            assignment = _ASSIGNMENT.match(line)
+            if assignment:
+                value, *rest = _tokens(assignment["value"])
+                name = re.compile(rf"\$(?:{assignment['name']}\b|\{{{assignment['name']}[}}:#%/^,@*\[-])")
+                if not rest and any(name.search(pattern) and not pattern.startswith("'") for pattern in used):
+                    exempt.add(number + 1)
+                continue
+            patterns = _search_patterns(line)
+            remainder = line
+            for pattern in patterns:
+                remainder = remainder.replace(pattern, "")
+            if patterns and not _REFERENCE.search(remainder):
+                exempt.add(number + 1)
+    return exempt
+
+
 def _without_html_comments(line: str, in_comment: bool) -> tuple[str, bool]:
     visible = []
     while line:
@@ -264,7 +350,9 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     findings = []
     has_reference = b"\0" not in data and REFERENCE_CANDIDATE.search(data) is not None
     if has_reference and suffix != ".py":
-        findings.extend(_text_references(data.decode("utf-8", errors="replace"), suffix))
+        text = data.decode("utf-8", errors="replace")
+        exempt = _deny_pattern_lines(text) if _WORKFLOW_PATH.fullmatch(path) else set()
+        findings.extend(_text_references(text, suffix, exempt))
     if suffix in SOURCE_SUFFIXES and any(prefix in data for prefix in _PATH_PREFIXES):
         findings.extend(
             _path_finding(number)
@@ -298,10 +386,11 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     return sorted(set(findings), key=lambda finding: (finding[1], finding[0], finding[2]))
 
 
-def _text_references(text: str, suffix: str) -> list[Finding]:
+def _text_references(text: str, suffix: str, exempt: set[int] = frozenset()) -> list[Finding]:
     comments = _SOURCE_COMMENTS.get(suffix)
     if comments is None:
-        return _reference_lines(text, 1, namelist=_NAMELIST_GROUP.search(text) is not None)
+        found = _reference_lines(text, 1, namelist=_NAMELIST_GROUP.search(text) is not None)
+        return [finding for finding in found if not (finding[0] == "ai-reference" and finding[1] in exempt)]
 
     findings = []
     offset, number = 0, 1
