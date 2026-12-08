@@ -512,3 +512,25 @@ def test_skill_sources_file_cites_titles_and_links():
     assert [code for code, _, _ in check_file("skills/plain-prose/SOURCES.md", data)] == [
         "ai-reference", "em-dash", "prose-term"]
     assert len(check_file("docs/SOURCES.md", data)) > 3
+
+
+def test_cited_titles_are_quotations_in_reference_entries():
+    def terms(path, text):
+        return [line for code, line, _ in check_file(path, text.encode()) if code == "prose-term"]
+
+    entries = (
+        '1. A. Author, “Exponential Scaling:\n   Robust Boundary Optimization,” arXiv:2509.16320 (2025).\n\n'
+        '2. B. Author, "Holistic design," Nucl. Fusion 61, 1 (2021).\n\n'
+        "3. C. Author, *A powerful method*, doi:10.1063/1.873240.\n\n"
+        "4. D. Author, _Pivotal results_, J. Plasma Phys. (2019).\n\n"
+        "5. E. Author, Robust results, J. Plasma Phys. (2019).\n"
+    )
+    # Unquoted words on a reference line are still the project's prose.
+    assert terms("docs/notes.rst", entries) == [10]
+    assert terms("docs/project/references.rst", "F. Author, “A robust solver,” preprint.\n") == []
+    assert terms("docs/bibliography.md", "F. Author, “A robust solver,” preprint.\n") == []
+    section = "Intro\n=====\n\n“Robust” is quoted in prose.\n\nReferences\n----------\n\nF. Author, “A robust solver,” preprint.\n"
+    assert terms("docs/theory.rst", section) == [4]
+    markdown = "# Notes\n\n“A robust claim.”\n\n## Bibliography\n\nF. Author, *A robust solver*.\n\n# Next\n\nG, “robust”.\n"
+    assert terms("docs/theory.md", markdown) == [3, 11]
+    assert terms("docs/theory.md", "Uses a robust solver and *robust* checks (2020).\n") == [1]

@@ -106,9 +106,34 @@ _EXAMPLE_PARAMETERS = {
 
 
 _CITATION = re.compile(r"\[[^\]]*\]\([^)\s]*\)|\*\*[^*]+\*\*|https?://\S+")
+# A reference entry names its source by DOI, arXiv number or a year in parentheses.
+_CITATION_MARK = re.compile(r"\bdoi(?::|\.org/)\s*10\.\d|\b10\.\d{4,9}/\S|\barXiv:\s*\d{4}\.\d|\((?:19|20)\d\d[a-z]?\)", re.I)
+_CITED_TITLE = re.compile(r'"[^"]+"|“[^”]+”|(?<![*\w])\*(?![\s*])[^*]+?(?<!\s)\*(?![*\w])|(?<!\w)_(?!\s)[^_]+?(?<!\s)_(?!\w)')
+_REFERENCE_HEADING = re.compile(r"^\s*(?:#{1,6}\s+)?(?:references|bibliography)\s*#*\s*$", re.I)
+_MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
+_RST_UNDERLINE = re.compile(r"^([=\-~^\"'`#*+:.])\1{2,}\s*$")
 
 
-def check_prose(text: str, *, kind: str) -> list[Finding]:
+def _cited_titles(lines: list[str], reference_list: bool) -> list[str]:
+    """Blank quoted and italic titles in reference entries; they quote the cited work."""
+    masked = list(lines)
+    in_section = False
+    start = 0
+    for number, line in enumerate([*lines, ""]):
+        underline = number + 1 < len(lines) and line.strip() and _RST_UNDERLINE.match(lines[number + 1])
+        if _MD_HEADING.match(line) or underline:
+            in_section = bool(_REFERENCE_HEADING.match(line))
+        if line.strip() and not _RST_UNDERLINE.match(line):
+            continue
+        entry = "\n".join(lines[start:number])
+        if entry and (reference_list or in_section or _CITATION_MARK.search(entry)):
+            blank = _CITED_TITLE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), entry)
+            masked[start:number] = blank.split("\n")
+        start = number + 1
+    return masked
+
+
+def check_prose(text: str, *, kind: str, reference_list: bool = False) -> list[Finding]:
     """Check documentation, PR bodies, comments or commits with 1-based lines."""
     if kind not in {"markdown", "bibliography", "pr", "comment", "commit"}:
         raise ValueError(f"unknown prose kind {kind!r}")
@@ -118,14 +143,18 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
     filled_sections: set[int] = set()
     fence = ""
     in_comment = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if kind == "bibliography":
-            # A credits file cites sources by their own titles and URLs.
-            line = _CITATION.sub("", line)
+    lines = text.splitlines()
+    if kind == "bibliography":
+        # A credits file cites sources by their own titles and URLs.
+        lines = [_CITATION.sub("", line) for line in lines]
+    titles = _cited_titles(lines, reference_list) if kind == "markdown" else lines
+    for number, (line, title) in enumerate(zip(lines, titles), 1):
         finding = _reference_finding(number, line)
         if finding:
             findings.append(finding)
         if not fence:
+            # Masked titles keep every column, so comments come out the same way.
+            title = _without_html_comments(title, in_comment)[0]
             line, in_comment = _without_html_comments(line, in_comment)
         marker = _FENCE.match(line)
         if marker:
@@ -146,7 +175,7 @@ def check_prose(text: str, *, kind: str) -> list[Finding]:
         if fence:
             continue
         plain = _INLINE_CODE.sub("", line)
-        match = _AI_TERMS.search(plain)
+        match = _AI_TERMS.search(_INLINE_CODE.sub("", title))
         if match:
             findings.append(("prose-term", number, f"Replace {match[0]!r} with concrete wording."))
         if "—" in plain:
@@ -229,7 +258,9 @@ def check_file(path: str, data: bytes) -> list[Finding]:
     if suffix in {".md", ".markdown", ".rst"}:
         # SOURCES.md in a skill is its bibliography: linked and bold titles are citations.
         kind = "bibliography" if file.name == "SOURCES.md" and "skills" in file.parts[:-1] else "markdown"
-        return check_prose(data.decode("utf-8", errors="replace"), kind=kind)
+        # A file named references or bibliography is a list of cited works.
+        reference_list = file.stem.lower() in {"references", "bibliography"}
+        return check_prose(data.decode("utf-8", errors="replace"), kind=kind, reference_list=reference_list)
     findings = []
     has_reference = b"\0" not in data and REFERENCE_CANDIDATE.search(data) is not None
     if has_reference and suffix != ".py":
