@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path, PurePosixPath
 from xml.etree.ElementTree import ParseError
 
@@ -117,6 +118,33 @@ def referenced_assets(name, data, assets, references):
             break
 
 
+def example_decks(repo, entries):
+    tomls = {name for name in entries if name.endswith(".toml") and
+             PurePosixPath(name).name not in {"pyproject.toml", "ruff.toml", ".ruff.toml"}}
+    decks = set()
+    for name in tomls:
+        path = PurePosixPath(name)
+        if "examples" not in path.parts[:-1]:
+            continue
+        if path.name == "settings.toml" and str(path.with_name("_settings.py")) in entries:
+            continue
+        decks.add(name)
+    # Some commands store their example inputs outside examples/. Look for an
+    # actual invocation with a tracked input, not just a registered command.
+    if tomls - decks and "pyproject.toml" in entries:
+        manifest = git(repo, "cat-file", "blob", entries["pyproject.toml"][0])
+        scripts = tomllib.loads(manifest.decode()).get("project", {}).get("scripts", {})
+        if scripts:
+            commands = "|".join(re.escape(command) for command in scripts)
+            invocation = re.compile(r"^\s*(?:\$\s+)?(?:" + commands + r")\s+([^\n]+)", re.M)
+            readmes = sorted(n for n in entries if n.lower() in {"readme.md", "readme.rst", "readme.txt", "readme"})
+            for _, data in blobs(repo, entries, readmes):
+                for arguments in invocation.findall(data.decode(errors="replace")):
+                    tokens = re.findall(r"[\w./-]+\.toml\b", arguments.partition("#")[0])
+                    decks.update(str(PurePosixPath(token)) for token in tokens if str(PurePosixPath(token)) in tomls)
+    return decks
+
+
 def scan(args):
     if args.max_blob_bytes is not None and args.max_blob_bytes <= 0:
         raise ValueError("blob limit must be positive")
@@ -184,14 +212,16 @@ def scan(args):
         else:
             for code, line, msg in check_file(name, b""):
                 yield name, line, code, msg
-    decks = {n for n in files if n.endswith(".toml")}
+    decks = example_decks(repo, entries) if any(
+        n.endswith(".py") and "examples" in PurePosixPath(n).parts[:-1] for n in selected
+    ) else set()
     # Context outside the diff can supply a reference to a changed fixture.
     context = {n for n in files if PurePosixPath(n).suffix.lower() in TEXT} if candidates else set()
     for name, data in blobs(repo, entries, sorted(context.union(to_read))):
         path = PurePosixPath(name)
-        if (name in selected and path.suffix == ".py" and "examples" in path.parts[:-1]
+        if (decks and name in selected and path.suffix == ".py" and "examples" in path.parts[:-1]
                 and not path.name.startswith("_") and str(path.with_suffix(".toml")) not in decks
-                and not any(os.fsdecode(token) in decks or str(path.parent / os.fsdecode(token)) in decks
+                and not any(str(PurePosixPath(os.fsdecode(token))) in decks or str(path.parent / os.fsdecode(token)) in decks
                             for token in re.findall(rb"[\w./-]+\.toml\b", data))):
             yield name, 1, "PAIR", "Provide a matching TOML deck or name the deck in the example"
         if name in selected:

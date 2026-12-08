@@ -28,7 +28,7 @@ Keep CI fast by using the smallest cases that exercise the relevant invariants a
 
 ## Examples, routine output, and artifacts
 
-- Pair each example workflow with a CLI `.toml` configuration and a standalone Python script. Use the same representative inputs in both and verify each entry point. Keep Python scripts flat and runnable from top to bottom, with briefly explained user-editable parameters near the top and progress emitted through plain `print(...)`.
+- For library packages, put the editable inputs directly in each standalone Python example. For projects with a TOML-deck interface, pair the example with a real CLI input and verify both entry points with the same representative inputs. Keep settings helpers and `if __package__` import branches out of the examples. Keep Python scripts flat and runnable from top to bottom, with briefly explained user-editable parameters near the top and progress emitted through plain `print(...)`.
 - Keep `def main`, a `__main__` guard, `argparse`, `sys.argv`, and `flush=True` out of example scripts. Put shared implementation in the library if an example would otherwise grow its own infrastructure.
 - Make documented runs quiet for beginners. Routine execution must emit zero `RuntimeWarning` or `UserWarning` messages, including warning tracebacks. Check normal example and CLI commands with their default inputs. Fix the warning source or handle a specifically understood condition where it occurs. Preserve actionable errors.
 - Commit intentional documentation figures as compressed WebP or PNG. Keep the generation command or script, source inputs or citation, and meaningful rendering settings discoverable from the figure or its documentation. Confirm that compression preserves readability at the displayed size.

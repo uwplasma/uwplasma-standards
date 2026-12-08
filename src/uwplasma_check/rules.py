@@ -229,6 +229,8 @@ def check_file(path: str, data: bytes) -> list[Finding]:
             for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1)
             if (setting := _TOML_DEVICE.fullmatch(line)) and setting[2] != "auto"
         )
+    if is_example and file.name == "_settings.py":
+        findings.append(("example-settings", 1, "Keep editable parameters at the top of each example."))
     if suffix != ".py":
         return sorted(findings, key=lambda finding: (finding[1], finding[0]))
     if not is_example and not (
@@ -296,6 +298,16 @@ def _check_python(tree: ast.Module, is_example: bool, public_name: bool, has_ref
                 findings.extend(_reference_lines(first.value.value, first.value.lineno))
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             _record_import(node, aliases)
+            if is_example:
+                modules = [a.name for a in node.names]
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    modules.append(node.module)
+                if any(module.split(".")[-1] == "_settings" for module in modules):
+                    findings.append(("example-settings", node.lineno, "Keep editable parameters in the example."))
+        elif is_example and isinstance(node, ast.If) and any(
+            isinstance(term, ast.Name) and term.id == "__package__" for term in ast.walk(node.test)
+        ):
+            findings.append(("example-package-guard", node.lineno, "Use one import path in the flat example."))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Call, ast.Assign, ast.AnnAssign)) or (
             is_example and isinstance(node, (ast.Compare, ast.Name, ast.Attribute))
         ):

@@ -29,6 +29,7 @@ def test_scan(repo, capsys):
     rows = json.loads(capsys.readouterr().out)
     assert {r["path"] for r in rows} == {"old.csv", "bad.ipynb"}
     (repo / "examples").mkdir()
+    (repo / "examples/reference.toml").write_text("steps = 2")
     (repo / "examples/run.py").write_text("print('running')\n")
     git(repo, "add", "examples")
     git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Leverage sample")
@@ -244,3 +245,57 @@ def test_repeatable_comments_and_extensionless_files(repo, tmp_path, capsys):
     findings = json.loads(capsys.readouterr().out)
     assert {(r["path"], r["line"]) for r in findings} == {
         ("NOTICE", 1), ("comment-one", 2), ("comment-two", 2)}
+
+
+def test_library_examples_need_no_deck_even_with_an_unrelated_cli(repo, capsys):
+    examples = repo / "examples"
+    examples.mkdir()
+    (examples / "solve.py").write_text("steps = 4\nprint(steps)\n")
+    (examples / "ruff.toml").write_text("line-length = 96")
+    (repo / "pyproject.toml").write_text('[project.scripts]\ninspect = "pkg.cli:inspect"\n')
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add simple example")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert main([str(repo), "--json"]) == 1  # Legacy artifacts in the fixture.
+    assert all(r["code"] != "PAIR" for r in json.loads(capsys.readouterr().out))
+
+
+@pytest.mark.parametrize("use_deck_cli", [False, True])
+def test_deck_does_not_justify_example_import_wrappers(repo, capsys, use_deck_cli):
+    examples = repo / "examples"
+    examples.mkdir()
+    (examples / "settings.toml").write_text("steps = 4\n")
+    if use_deck_cli:
+        (examples / "solve.toml").write_text("steps = 4\n")
+    else:
+        (examples / "flat.py").write_text("print(42)\n")
+    (examples / "_settings.py").write_text("steps = 4\n")
+    (examples / "solve.py").write_text(
+        "if __package__:\n    from . import _settings\nelse:\n    import _settings\nprint(_settings.steps)\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add wrapped example")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
+    rows = json.loads(capsys.readouterr().out)
+    assert {(r["path"], r["code"], r["line"]) for r in rows} == {
+        ("examples/_settings.py", "example-settings", 1),
+        ("examples/solve.py", "example-package-guard", 1),
+        ("examples/solve.py", "example-settings", 2),
+        ("examples/solve.py", "example-settings", 4),
+    }
+
+
+def test_documented_deck_command_outside_examples(repo, capsys):
+    (repo / "examples").mkdir()
+    (repo / "cases").mkdir()
+    (repo / "cases/input.toml").write_text("steps = 4\n")
+    (repo / "pyproject.toml").write_text('[project.scripts]\nsolve = "pkg.cli:run"\n')
+    (repo / "README.md").write_text("Run the case.\n\n```sh\nsolve --input ./cases/input.toml\n```\n")
+    (repo / "examples/paired.py").write_text("print('Input: cases/input.toml')\n")
+    (repo / "examples/missing.py").write_text("print('Starting')\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Document the solve command")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
+    assert [(r["path"], r["code"]) for r in json.loads(capsys.readouterr().out)] == [
+        ("examples/missing.py", "PAIR")]
