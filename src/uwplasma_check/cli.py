@@ -1,6 +1,7 @@
 """Read committed Git objects without executing code from the inspected tree."""
 
 import argparse
+import ast
 import json
 import os
 import posixpath
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from fnmatch import fnmatchcase
 import tomllib
 from pathlib import Path, PurePosixPath
 from xml.etree.ElementTree import ParseError
@@ -127,23 +129,124 @@ def reference_index(by_basename):
     return index
 
 
+GLOB_CALL = re.compile(rb"\.r?glob\(")
+PATH_TYPES = {"Path", "PurePath", "PurePosixPath"}
+
+
+def path_globs(name, data):
+    # A script can list files with (RESULTS / "scaling").glob("*.json"), where
+    # RESULTS is a module-level constant built from literals, Path(__file__) and
+    # other such constants. Resolve those to repository directories. A path that
+    # depends on anything else stays unknown, and so does a glob in the root.
+    if not name.endswith(".py") or not GLOB_CALL.search(data):
+        return []
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError):
+        return []
+    source = tuple(PurePosixPath(name).parts)
+    constants = {}
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        for target in targets:
+            if isinstance(target, ast.Name):
+                # A name bound twice has no single value.
+                constants[target.id] = None if target.id in constants else _path_value(node.value, constants, source)
+    globs = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"glob", "rglob"}
+                and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            folder = _path_value(node.func.value, constants, source)
+            pattern = node.args[0].value.split("/")
+            recursive = node.func.attr == "rglob" or pattern[0] == "**"
+            if pattern[0] == "**":
+                pattern = pattern[1:]
+            # A bare * walks every file, so the file name needs a literal part such as .json.
+            if (isinstance(folder, tuple) and folder and pattern and "**" not in pattern and "" not in pattern
+                    and re.sub(r"\[[^]]*\]|[*?.]", "", pattern[-1])):
+                globs.append((folder, pattern, recursive))
+    return globs
+
+
+def _join(parts, text):
+    if text.startswith("/"):
+        return None
+    for part in text.split("/"):
+        if part == "..":
+            if not parts:
+                return None
+            parts = parts[:-1]
+        elif part not in {"", "."}:
+            parts += (part,)
+    return parts
+
+
+def _path_value(node, constants, source):
+    # Return a repository path as a tuple of parts, a string, or None if unknown.
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return constants.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left, right = (_path_value(side, constants, source) for side in (node.left, node.right))
+        return _join(left, right) if isinstance(left, tuple) and isinstance(right, str) else None
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        value = _path_value(node.value, constants, source)
+        return value[:-1] if isinstance(value, tuple) and value else None
+    if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "parents"
+            and isinstance(node.slice, ast.Constant) and type(node.slice.value) is int and node.slice.value >= 0):
+        value = _path_value(node.value.value, constants, source)
+        up = node.slice.value + 1
+        return value[:-up] if isinstance(value, tuple) and len(value) >= up else None
+    if not isinstance(node, ast.Call) or node.keywords:
+        return None
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr in {"resolve", "absolute"} and not node.args:
+        value = _path_value(func.value, constants, source)
+        return value if isinstance(value, tuple) else None
+    if isinstance(func, ast.Attribute) and func.attr == "joinpath":
+        value = _path_value(func.value, constants, source)
+        for arg in node.args:
+            text = _path_value(arg, constants, source)
+            value = _join(value, text) if isinstance(value, tuple) and isinstance(text, str) else None
+        return value
+    callee = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+    if callee in PATH_TYPES and len(node.args) == 1:
+        arg = node.args[0]
+        if isinstance(arg, ast.Name) and arg.id == "__file__":
+            return source
+        text = _path_value(arg, constants, source)
+        return _join((), text) if isinstance(text, str) else None
+    return None
+
+
+def glob_matches(parts, folder, pattern, recursive):
+    rest = parts[len(folder):]
+    if parts[:len(folder)] != folder or len(rest) < len(pattern) or (len(rest) > len(pattern) and not recursive):
+        return False
+    return all(fnmatchcase(part, glob) for part, glob in zip(rest[-len(pattern):], pattern))
+
+
 def referenced_assets(name, data, assets, references):
     yield from literal_uses(name, data, assets, references)
     patterns = [os.fsdecode(m[1]) for m in PATTERN.finditer(data)]
     patterns = [p for p in patterns if "/" in p or p[0] not in "*?"]
+    globs = path_globs(name, data)
     source = PurePosixPath(name)
     literals = package = None
     if source.suffix == ".py":
         package = package_of(source)
         if package:
             literals = {os.fsdecode(m[1]) for m in STRING.finditer(data)}
-    if not patterns and not literals:
+    if not patterns and not literals and not globs:
         return
     for path in list(assets):
         asset = PurePosixPath(path)
         if path == name:
             continue
-        if any(asset.match(pattern) for pattern in patterns) or (
+        if any(asset.match(pattern) for pattern in patterns) or any(
+                glob_matches(asset.parts, *glob) for glob in globs) or (
                 literals and package_of(asset) == package and loader_prefix(asset, literals, data)):
             yield path
 

@@ -360,3 +360,47 @@ def test_test_modules_under_examples_need_no_deck(repo, capsys):
     assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
     pairs = [r["path"] for r in json.loads(capsys.readouterr().out) if r["code"] == "PAIR"]
     assert pairs == ["examples/run.py"]
+
+
+@pytest.mark.parametrize("diff", [False, True])
+def test_globs_through_path_constants_count_as_use(repo, capsys, diff):
+    files = {
+        "scripts/figures.py": (
+            "from pathlib import Path\n"
+            'ROOT = Path(__file__).resolve().parents[1]\n'
+            'RESULTS = ROOT / "benchmarks" / "results"\n'
+            "TABLES: Path = Path(__file__).parent.parent.joinpath(\"tables\", \"./runs/../out\")\n"
+            'LOCAL = Path("cases")\n'
+            'NAME = "deep"\n'
+            "print(sorted((RESULTS / \"scaling\").glob(\"*.json\")))\n"
+            'print(list(TABLES.rglob("*.csv")), list((LOCAL / NAME).glob("**/*.npz")))\n'
+            'print(list((ROOT / "nested").glob("a/*.h5")))\n'
+        ),
+        "scripts/unknown.py": (
+            "import os\nfrom pathlib import Path\n"
+            'BASE = Path(os.environ["DATA"])\nTWICE = Path("again")\nTWICE = Path("other")\n'
+            'UP = Path(__file__).parents[5]\nTOP = Path(__file__).parent.parent\nABS = Path("/srv")\n'
+            'ESC = Path("..") / "x"\nNUM = Path(__file__).parents[True]\n'
+            'print(BASE.glob("*.npy"), TWICE.glob("*.npy"), UP.glob("*.npy"), TOP.glob("*.npy"))\n'
+            'print(ABS.glob("*.npy"), ESC.glob("*.npy"), NUM.glob("*.npy"), TOP.glob("stray/**/x/*.npy"))\n'
+            'print(Path(__file__).parent.parent.parent.glob("*.npy"), (TOP / 3).glob("*.npy"), TOP.joinpath("other").rglob("*"))\n'
+            'print(Path(f()).glob("*.npy"), TOP.joinpath(f()).glob("*.npy"), TOP.resolve(1).glob("*.npy"))\n'
+        ),
+        "scripts/broken.py": 'print(Path("again").glob("*.npy")\n',
+        "benchmarks/results/scaling/cpu.json": "", "benchmarks/results/scaling/gpu.json": "",
+        "benchmarks/results/other.json": "", "tables/out/run.csv": "", "tables/out/deep/run2.csv": "",
+        "cases/deep/a/b.npz": "", "nested/a/c.h5": "", "nested/a/b/c.h5": "",
+        "again/x.npy": "", "other/x.npy": "", "stray/x/y.npy": "", "root.npy": "",
+    }
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add scripts and results")
+    args = [str(repo), "--json"] + (["--base", "HEAD~1"] if diff else [])
+    assert main(args) == 1
+    rows = {(row["path"], row["code"]) for row in json.loads(capsys.readouterr().out)}
+    flagged = {"benchmarks/results/other.json", "nested/a/b/c.h5", "again/x.npy", "other/x.npy",
+               "stray/x/y.npy", "root.npy"}
+    assert {path for path, code in rows if code == "DATA"} == flagged | ({"old.csv"} if not diff else set())
