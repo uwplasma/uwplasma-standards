@@ -49,7 +49,7 @@ Use exactly these six level-two Markdown headings in the PR body, in order.
 5. **What to review** focuses reviewers on decisions, assumptions, or evidence that deserve attention.
 6. **Follow-ups** names remaining work if any.
 
-Use specific, attribution-neutral human prose in tracked text and public communications, including commit messages, PRs, issues, and comments. Discuss the work, its behavior, and its evidence. Omit credit lines about how the text was produced, repetitive stock summaries, em dashes, emojis, and leaked absolute machine paths. Preserve genuine human authorship. Pass body text via `--body-file` when creating or editing a PR or issue.
+Use specific, attribution-neutral human prose in tracked text and public communications, including commit messages, PRs, issues, and comments. Discuss the work, its behavior, and its evidence. Omit credit lines about how the text was produced, repetitive stock summaries, em dashes, emojis, and leaked absolute machine paths. Preserve genuine human authorship. Pass body text via `--body-file` when creating or editing a PR or issue. One exception applies to workflow files: the pattern of a CI step that reads commit messages and fails the job when it finds an assistant trailer may name the tools it rejects, because a guard that forbids a term has to name it. Comments, step names, echo text and every other file stay subject to the rule.
 
 Write public text the way a colleague talks: short, plain and conversational, in the first person, with everyday words. See `skills/plain-prose/SKILL.md`.
 

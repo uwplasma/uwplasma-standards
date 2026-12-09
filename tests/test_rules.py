@@ -534,3 +534,87 @@ def test_cited_titles_are_quotations_in_reference_entries():
     markdown = "# Notes\n\n“A robust claim.”\n\n## Bibliography\n\nF. Author, *A robust solver*.\n\n# Next\n\nG, “robust”.\n"
     assert terms("docs/theory.md", markdown) == [3, 11]
     assert terms("docs/theory.md", "Uses a robust solver and *robust* checks (2020).\n") == [1]
+
+
+GUARD = """\
+jobs:
+  commit-trailers:
+    steps:
+      - name: Reject assistant authorship trailers
+        run: |
+          set -euo pipefail
+          pattern='co-?authored-by:.*(claude|codex)|noreply@anthropic\\.com'
+          while read -r sha; do
+            if git log -1 --format=%B "$sha" | grep -Eiq "$pattern"; then
+              echo "::error::commit $sha credits an assistant"
+              exit 1
+            fi
+          done < <(git rev-list "$BASE..$HEAD")
+"""
+WORKFLOW = ".github/workflows/ci.yml"
+
+
+def test_commit_trailer_guard_may_name_the_tools_it_rejects():
+    assert check_file(WORKFLOW, GUARD.encode()) == []
+    assert check_file(".github/workflows/ci.yaml", GUARD.encode()) == []
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "git log --format=%B -E --grep='generated with Claude' && exit 1",
+        "git log --format=%B --grep 'Codex' | grep . && exit 1",
+        "git log --format=%B | grep -E -e 'Copilot' && exit 3",
+        "git log --format=%B | grep -iq --regexp='Gemini' && exit 1",
+        "git log --format=%B | ! grep -iq 'Gemini' || echo \"::error::trailer\"",
+    ],
+)
+def test_direct_search_pattern_of_a_failing_commit_guard_is_exempt(run):
+    assert check_file(WORKFLOW, f"steps:\n  - run: {run}\n".encode()) == []
+
+
+def test_guard_variable_forms_and_unbalanced_quotes():
+    script = (
+        "steps:\n  - run: |\n      git log -1 > msg\n      export banned=\"Claude|Codex\"\n"
+        "      grep -E \"${banned}\" msg && exit 1\n"
+    )
+    assert check_file(WORKFLOW, script.encode()) == []
+    broken = "steps:\n  - run: git log | grep -E 'it's Claude' && exit 1\n"
+    assert locations(check_file(WORKFLOW, broken.encode())) == [("ai-reference", 2)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "          # Reject trailers naming Claude.",
+        "          echo \"Claude trailers are rejected\"",
+        "          banned='Claude'",
+    ],
+)
+def test_workflow_lines_that_only_mention_a_tool_stay_flagged(line):
+    guard = GUARD.replace("          set -euo pipefail\n", f"          set -euo pipefail\n{line}\n")
+    assert locations(check_file(WORKFLOW, guard.encode())) == [("ai-reference", 7)]
+
+
+def test_workflow_step_name_that_mentions_a_tool_stays_flagged():
+    guard = GUARD.replace("Reject assistant authorship trailers", "Reject Claude authorship trailers")
+    assert locations(check_file(WORKFLOW, guard.encode())) == [("ai-reference", 4)]
+
+
+def test_guard_without_commit_reading_or_failure_keeps_its_findings():
+    no_commits = "steps:\n  - run: grep -rEi 'Claude' docs && exit 1\n"
+    no_failure = "steps:\n  - run: git log | grep -Ei 'Claude' || true\n"
+    other_args = "steps:\n  - run: |\n      pattern='Claude'\n      git log | grep -E x \"$pattern\" && exit 1\n"
+    unused = "steps:\n  - run: |\n      pattern='Claude'\n      git log | grep -E x && exit 1\n"
+    single = "steps:\n  - run: |\n      pattern='Claude'\n      git log | grep -E '$pattern' && exit 1\n"
+    for text in (no_commits, no_failure, other_args, unused, single):
+        assert [rule for rule, _, _ in check_file(WORKFLOW, text.encode())] == ["ai-reference"], text
+
+
+def test_exemption_covers_only_the_pattern_in_workflow_files():
+    twice = GUARD + "          grep -Ei 'Claude' x; echo Claude\n"
+    assert locations(check_file(WORKFLOW, twice.encode())) == [("ai-reference", 14)]
+    for path in ("ci.yml", "scripts/check.yml", ".github/workflows/ci.txt", ".github/ci.yml", "docs/guard.txt"):
+        assert [rule for rule, _, _ in check_file(path, GUARD.encode())] == ["ai-reference"], path
+    trailer = GUARD + "          Co-Authored-By: Claude <noreply@anthropic.com>\n"
+    assert ("ai-trailer", 14) in locations(check_file(WORKFLOW, trailer.encode()))
