@@ -211,6 +211,8 @@ def _reference_finding(number: int, line: str) -> Finding | None:
             return "ai-trailer", number, "Remove the automated attribution trailer."
         return None
     match = _REFERENCE.search(line)
+    if match and match[0].lower() == "ai":  # a code span such as ``am/ai/ac`` names VMEC's iota profile
+        match = _REFERENCE.search(_INLINE_CODE.sub("", line))
     if match:
         return "ai-reference", number, f"Remove the reference to {match[0]!r}."
     return None

@@ -389,6 +389,13 @@ def test_namelist_exemption_is_limited_to_assignment_keys_in_namelist_files():
     ]
 
 
+def test_ai_in_a_code_span_is_the_vmec_profile_not_a_reference():
+    code = b'"""The ``am/ai/ac`` profiles; ``ai`` is the iota profile."""\n# set `ai` from the deck\nx = 1\n'
+    assert check_file("pkg/profiles.py", code) == []
+    assert locations(check_prose("The ``ai`` profile was tuned with AI help.", kind="comment")) == [("ai-reference", 1)]
+    assert locations(check_prose("Written with ``Claude``.", kind="comment")) == [("ai-reference", 1)]
+
+
 @pytest.mark.parametrize(
     "path",
     ["tests/integration/examples/test_run.py", "tests/examples/helper.py", "pkg/examples/test_run.py",
