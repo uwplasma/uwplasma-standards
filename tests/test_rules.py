@@ -327,9 +327,14 @@ alert(message="Default value applied", category=UserWarning)
 alert("The calculation did not converge", RuntimeWarning)
 alert("The legacy flag will be removed", DeprecationWarning)
 alert(UserWarning("Using the default value"))
+alert("solve: falling back to the CPU", RuntimeWarning)
+alert("no stationary window found; falling back to auto selection", RuntimeWarning)
+alert(f"ky={ky} is between rows, using the larger", RuntimeWarning)
+alert("The import was shadowed (e.g. running Python from the checkout); fix sys.path", RuntimeWarning)
 '''
     assert locations(check_file("src/solver.py", data)) == [
-        ("routine-warning", 2), ("routine-warning", 3), ("routine-warning", 6),
+        ("routine-warning", 2), ("routine-warning", 3), ("routine-warning", 6), ("routine-warning", 7),
+        ("routine-warning", 8), ("routine-warning", 9),
     ]
     assert locations(check_file("examples/wave.py", b"import logging\nlogging.warning('Running the solver')")) == [
         ("example-no-progress", 2),

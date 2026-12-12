@@ -75,8 +75,11 @@ _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 _SECOND_HEADING = re.compile(r"^[ ]{0,3}##[ \t]+(.+?)[ \t]*$")
 _CLOSING_HEADING = re.compile(r"[ \t]+#+[ \t]*$")
 _TOML_DEVICE = re.compile(r"^\s*device\s*=\s*(['\"])([^'\"]+)\1\s*(?:#.*)?$")
+# A status message leads its sentence or clause with what is happening ("Using ...", "solve: falling
+# back ...", "no window found; falling back ..."); the same words inside a clause ("... e.g. running
+# Python from the checkout") describe a cause or a remedy.
 _ROUTINE_WARNING = re.compile(
-    r"\b(?:using|running|selected|falling back|fallback|defaulting|default|progress|legacy|flags?)\b",
+    r"(?:^|[,;:])\s*(?:using|running|selected|falling back|fallback|defaulting|default|progress|legacy|flags?)\b",
     re.IGNORECASE,
 )
 _EXCLAMATION = re.compile(r"(?<!\\)!(?=[\s\"'’”)]|$)")
