@@ -1,6 +1,6 @@
 import pytest
 
-from uwplasma_check.rules import PR_HEADINGS, check_file, check_prose
+from uwplasma_check.rules import PR_HEADINGS, UNCOMPRESSED_MEDIA_MAX_BYTES, check_file, check_prose
 
 
 def locations(findings):
@@ -630,3 +630,45 @@ def test_exemption_covers_only_the_pattern_in_workflow_files():
         assert [rule for rule, _, _ in check_file(path, GUARD.encode())] == ["ai-reference"], path
     trailer = GUARD + "          Co-Authored-By: Claude <noreply@anthropic.com>\n"
     assert ("ai-trailer", 14) in locations(check_file(WORKFLOW, trailer.encode()))
+
+
+def test_placeholder_tokens_flagged_without_false_positives_on_normal_words():
+    doc = (
+        "Use a portable placeholder in examples.\n"
+        "<!-- " + "TODO_" + "NUMBER -->\n"
+        "Speedup is " + "CROSSOVER_" + "PLACEHOLDER on 4 GPUs.\n"
+        "```python\n"
+        "tol = " + "TBD_" + "VALUE\n"
+        "```\n"
+        "Keep REVIEWED_COMMIT_SHA and todo_list and TODO: note.\n"
+    )
+    assert locations(check_prose(doc, kind="markdown")) == [
+        ("placeholder-token", 3),
+        ("placeholder-token", 5),
+    ]
+    code = (
+        "placeholder = 'input.toml'\n"
+        "# TODO: tighten tolerance later\n"
+        "val = " + "FIXME_" + "TOL\n"
+        "ref = '" + "PLACEHOLDER_" + "DOI'\n"
+    ).encode()
+    assert locations(check_file("src/solver.py", code)) == [
+        ("placeholder-token", 3),
+        ("placeholder-token", 4),
+    ]
+    assert check_file("data.bin", b"\x00" + b"TODO_" + b"NUMBER") == []
+
+
+@pytest.mark.parametrize("suffix", [".png", ".bmp", ".tif", ".tiff"])
+def test_oversized_uncompressed_raster_media_is_flagged(suffix):
+    path = f"docs/figure{suffix}"
+    assert check_file(path, b"x" * UNCOMPRESSED_MEDIA_MAX_BYTES) == []
+    assert locations(check_file(path, b"x" * (UNCOMPRESSED_MEDIA_MAX_BYTES + 1))) == [("oversized-media", 1)]
+    assert check_file(path, b"", size=UNCOMPRESSED_MEDIA_MAX_BYTES + 1) == [
+        ("oversized-media", 1, f"Compress {suffix} images to <= {UNCOMPRESSED_MEDIA_MAX_BYTES} bytes (use WebP or an optimized PNG).")
+    ]
+
+
+def test_compressed_media_formats_are_not_flagged_by_raster_size_rule():
+    assert check_file("docs/figure.webp", b"x" * (UNCOMPRESSED_MEDIA_MAX_BYTES + 1)) == []
+    assert check_file("docs/movie.webm", b"x" * (UNCOMPRESSED_MEDIA_MAX_BYTES + 1)) == []

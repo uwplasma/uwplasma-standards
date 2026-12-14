@@ -61,11 +61,11 @@ def blobs(repo, entries, names):
 
 
 DATA = {".json", ".csv", ".tsv", ".nc", ".netcdf", ".npz", ".npy", ".h5", ".hdf5"}
-MEDIA = {".png", ".webp"}
+MEDIA = {".png", ".webp", ".bmp", ".tif", ".tiff"}
 BINARY_SUFFIXES = MEDIA | {
     ".jpg", ".jpeg", ".gif", ".pdf", ".ico", ".zip", ".whl", ".gz", ".xz", ".bz2",
     ".npz", ".npy", ".nc", ".netcdf", ".h5", ".hdf5", ".ttf", ".woff", ".woff2",
-    ".mp4", ".mov", ".so", ".dylib", ".dll", ".pyc",
+    ".mp4", ".webm", ".mov", ".so", ".dylib", ".dll", ".pyc",
 }
 DOCUMENTS = {".md", ".markdown", ".rst", ".txt", ".tex", ".html", ".htm", ".adoc", ".org"}
 TEXT = SOURCE_SUFFIXES | DOCUMENTS | {
@@ -361,7 +361,7 @@ def scan(args):
         if suffix not in BINARY_SUFFIXES:
             to_read.append(name)
         else:
-            for code, line, msg in check_file(name, b""):
+            for code, line, msg in check_file(name, b"", size=entries[name][1]):
                 yield name, line, code, msg
     decks = example_decks(repo, entries) if any(
         n.endswith(".py") and is_example_path(PurePosixPath(n)) for n in selected
