@@ -5,6 +5,7 @@ import pytest
 
 from uwplasma_check.cli import main
 from uwplasma_check.evidence import SCIENTIFIC, coverage_result, review_result
+from uwplasma_check.rules import UNCOMPRESSED_MEDIA_MAX_BYTES
 
 
 def git(root, *args):
@@ -404,3 +405,22 @@ def test_globs_through_path_constants_count_as_use(repo, capsys, diff):
     flagged = {"benchmarks/results/other.json", "nested/a/b/c.h5", "again/x.npy", "other/x.npy",
                "stray/x/y.npy", "root.npy"}
     assert {path for path, code in rows if code == "DATA"} == flagged | ({"old.csv"} if not diff else set())
+
+
+def test_cli_flags_oversized_raster_media_and_placeholders_in_diff(repo, capsys):
+    (repo / "docs").mkdir()
+    (repo / "docs/notes.md").write_text(
+        "![Plot](big.png) and [clip](movie.webm) and [raw](small.bmp).\n"
+        "Measured speedup: " + "TODO_" + "TIMING.\n"
+    )
+    (repo / "docs/big.png").write_bytes(b"p" * (UNCOMPRESSED_MEDIA_MAX_BYTES + 1))
+    (repo / "docs/small.bmp").write_bytes(b"b" * 100)
+    (repo / "docs/movie.webm").write_bytes(b"w" * (UNCOMPRESSED_MEDIA_MAX_BYTES + 10))
+    git(repo, "add", "docs")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Add media and notes")
+    assert main([str(repo), "--base", "HEAD~1", "--json"]) == 1
+    rows = json.loads(capsys.readouterr().out)
+    assert {(r["path"], r["code"]) for r in rows} == {
+        ("docs/big.png", "oversized-media"),
+        ("docs/notes.md", "placeholder-token"),
+    }

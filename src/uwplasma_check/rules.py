@@ -68,6 +68,13 @@ _PRIVATE_PATH = re.compile(
     r"[A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+[\w.-]+)",
     re.IGNORECASE,
 )
+_PLACEHOLDER_TOKEN = re.compile(
+    r"\b(?:[A-Z][A-Z0-9_]*_PLACEHOLDER|PLACEHOLDER_[A-Z0-9_]*[A-Z0-9]|"
+    r"(?:TODO|TBD|FIXME)_[A-Z0-9_]*[A-Z0-9]|[A-Z][A-Z0-9_]*_(?:TODO|TBD|FIXME))\b"
+)
+_PLACEHOLDER_BYTES = re.compile(rb"(?:PLACEHOLDER|TODO_|TBD_|FIXME_|_TODO|_TBD|_FIXME)")
+_UNCOMPRESSED_MEDIA = {".png", ".bmp", ".tif", ".tiff"}
+UNCOMPRESSED_MEDIA_MAX_BYTES = 500_000
 _NAMELIST_GROUP = re.compile(r"^[ \t]*&\w+", re.MULTILINE)
 _NAMELIST_AI_KEY = re.compile(r"^[ \t]*ai[ \t]*(?:\([^)\n]*\))?[ \t]*=", re.IGNORECASE)
 _FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
@@ -170,6 +177,8 @@ def check_prose(text: str, *, kind: str, reference_list: bool = False) -> list[F
                 continue
         if _PRIVATE_PATH.search(line):
             findings.append(_path_finding(number))
+        if _PLACEHOLDER_TOKEN.search(line):
+            findings.append(_placeholder_finding(number))
         heading = _SECOND_HEADING.match(line) if not fence else None
         if heading:
             headings.append((number, _CLOSING_HEADING.sub("", heading[1])))
@@ -323,13 +332,17 @@ def _path_finding(number: int) -> Finding:
     return "private-path", number, "Use a repository-relative path or a portable placeholder."
 
 
+def _placeholder_finding(number: int) -> Finding:
+    return "placeholder-token", number, "Replace the unresolved placeholder token with a concrete value."
+
+
 def is_example_path(path: PurePosixPath) -> bool:
     """Return whether a path is a user example; test modules are never examples."""
     is_test = path.parts[0] == "tests" or path.name == "conftest.py" or path.name.startswith("test_")
     return "examples" in path.parts[:-1] and not is_test
 
 
-def check_file(path: str, data: bytes) -> list[Finding]:
+def check_file(path: str, data: bytes, *, size: int | None = None) -> list[Finding]:
     """Check one repository-relative Git path and its tracked bytes."""
     file = PurePosixPath(path)
     suffix = file.suffix.lower()
@@ -344,6 +357,13 @@ def check_file(path: str, data: bytes) -> list[Finding]:
         or suffix in _GENERATED_SUFFIXES
     ):
         return [("generated-artifact", 1, "Keep generated files out of the tracked files.")]
+    blob_size = len(data) if size is None else size
+    if suffix in _UNCOMPRESSED_MEDIA and blob_size > UNCOMPRESSED_MEDIA_MAX_BYTES:
+        return [(
+            "oversized-media",
+            1,
+            f"Compress {suffix} images to <= {UNCOMPRESSED_MEDIA_MAX_BYTES} bytes (use WebP or an optimized PNG).",
+        )]
 
     is_example = is_example_path(file)
     if suffix in {".md", ".markdown", ".rst"}:
@@ -358,6 +378,12 @@ def check_file(path: str, data: bytes) -> list[Finding]:
         text = data.decode("utf-8", errors="replace")
         exempt = _deny_pattern_lines(text) if _WORKFLOW_PATH.fullmatch(path) else set()
         findings.extend(_text_references(text, suffix, exempt))
+    if b"\0" not in data and _PLACEHOLDER_BYTES.search(data):
+        findings.extend(
+            _placeholder_finding(number)
+            for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1)
+            if _PLACEHOLDER_TOKEN.search(line)
+        )
     if suffix in SOURCE_SUFFIXES and any(prefix in data for prefix in _PATH_PREFIXES):
         findings.extend(
             _path_finding(number)
@@ -378,7 +404,7 @@ def check_file(path: str, data: bytes) -> list[Finding]:
         has_reference or b"warnings" in data
         or (b"device" in data and _DEVICE_TRIGGER.search(data))
     ):
-        return findings
+        return sorted(findings, key=lambda finding: (finding[1], finding[0]))
 
     try:
         tree = ast.parse(data, filename=path)
