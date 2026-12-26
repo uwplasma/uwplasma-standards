@@ -158,8 +158,9 @@ def check_prose(text: str, *, kind: str, reference_list: bool = False) -> list[F
         # A credits file cites sources by their own titles and URLs.
         lines = [_CITATION.sub("", line) for line in lines]
     titles = _cited_titles(lines, reference_list) if kind == "markdown" else lines
+    namelist = kind == "markdown" and _NAMELIST_GROUP.search(text) is not None
     for number, (line, title) in enumerate(zip(lines, titles), 1):
-        finding = _reference_finding(number, line)
+        finding = None if namelist and _NAMELIST_AI_KEY.match(line) else _reference_finding(number, line)
         if finding:
             findings.append(finding)
         if not fence:

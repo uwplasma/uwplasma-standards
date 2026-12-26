@@ -394,6 +394,19 @@ def test_namelist_exemption_is_limited_to_assignment_keys_in_namelist_files():
     ]
 
 
+@pytest.mark.parametrize(("path", "start", "end"), [("docs/profiles.md", "```text\n", "```\n"), ("input.case", "", "")])
+def test_namelist_exemption_is_the_same_in_documentation_and_in_decks(path, start, end):
+    deck = start + "&INDATA\n  AI = 0.9 -0.65  ! iota(s) = AI(0) + AI(1)*s\n  AI(0:1) = 0.9 -0.65\n/\n" + end
+    assert check_file(path, deck.encode()) == []
+    mention = deck + "AI wrote this page.\n"
+    assert locations(check_file(path, mention.encode())) == [("ai-reference", mention.count("\n"))]
+    assert locations(check_file(path, b"AI = 0.9\n")) == [("ai-reference", 1)]
+
+
+def test_namelist_exemption_does_not_reach_comments():
+    assert locations(check_prose("&INDATA\n  AI = 0.9\n/\n", kind="comment")) == [("ai-reference", 2)]
+
+
 def test_ai_in_a_code_span_is_the_vmec_profile_not_a_reference():
     code = b'"""The ``am/ai/ac`` profiles; ``ai`` is the iota profile."""\n# set `ai` from the deck\nx = 1\n'
     assert check_file("pkg/profiles.py", code) == []
